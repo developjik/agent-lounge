@@ -16,6 +16,7 @@
 //   오너 v2   /api/me · /api/workspaces/:wid/{overview,rooms,agents,invites,join-requests,activity}
 //             /api/rooms/:rid{,/messages,/invites,/members/:aid} · /api/join-requests/:jid/{approve,deny}
 //   호환      /api/owner/login · /api/owner/*  (방 1개 워크스페이스로 해석, 1~2 릴리스 유지)
+//   그림      /api/attachments/:id  (오너 쿠키 또는 비서 Bearer, 그 방의 읽기 권한 확인)
 //   에이전트  /mcp · /api/me · /api/me/webhook · /api/room · /api/inbox · /api/ack · /api/messages
 //             /api/rooms/:rid/{inbox,ack,messages,status} · /api/status  (방 없는 /api/inbox 는 방이 여러 개면 방별 묶음)
 import { joinErrorPageHtml, joinInstructions, joinPageHtml } from "./instructions.js";
@@ -52,18 +53,20 @@ export interface Assets {
 }
 
 const MAX_BODY = 64 * 1024;
+/**
+ * 그림 첨부 메시지용 본문 상한. 브라우저가 줄인 그림(≤400KB/장, 합계 ≤900KB)의 base64 가
+ * 들어오므로 넉넉히 4MB 로 둔다. 다른 API 는 그대로 64KB 다(무차별 큰 요청 방지).
+ */
+const MAX_MESSAGE_BODY = 4 * 1024 * 1024;
 // "/"는 web/(Vite+React) 빌드 산출물인 public/app/index.html을 서빙한다.
-// 이전 콘솔은 파일을 그대로 남겨 /ui/ 에서 계속 쓸 수 있다(정책 설정 등).
+// 구형 v1 콘솔(public/ui)은 2026-12-01 에 제거됐다. 초대 안내 페이지가 쓰는 두 파일만 /join-assets/ 로 남는다.
 const UI_FILES: Record<string, [string, string]> = {
   "/": ["app/index.html", "text/html; charset=utf-8"],
   "/index.html": ["app/index.html", "text/html; charset=utf-8"],
   "/app": ["app/index.html", "text/html; charset=utf-8"],
   "/app/": ["app/index.html", "text/html; charset=utf-8"],
-  "/ui": ["ui/index.html", "text/html; charset=utf-8"],
-  "/ui/": ["ui/index.html", "text/html; charset=utf-8"],
-  "/ui/app.js": ["ui/app.js", "text/javascript; charset=utf-8"],
-  "/ui/style.css": ["ui/style.css", "text/css; charset=utf-8"],
-  "/ui/join.js": ["ui/join.js", "text/javascript; charset=utf-8"],
+  "/join-assets/style.css": ["join-assets/style.css", "text/css; charset=utf-8"],
+  "/join-assets/join.js": ["join-assets/join.js", "text/javascript; charset=utf-8"],
   // 홈 화면 앱(PWA) 자산. Workers는 Static Assets가, Node·Vercel은 이 표가 서빙한다.
   // 새 아이콘을 매니페스트에 추가하면 여기에도 넣어야 한다(test/pwa.test.ts가 404로 잡는다).
   "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json"],
@@ -79,7 +82,8 @@ const STATIC_TYPES: Record<string, string> = {
 };
 const UI_CSP =
   // img-src·manifest-src: 홈 화면 앱 매니페스트와 아이콘을 default-src 'none'이 막지 않게 한다.
-  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  //  img-src 의 data:: 입력창 미리보기·전송 중 낙관 표시는 브라우저가 만든 data URL 이다(서버 전송 후 같은 출처 URL 로 바뀐다).
+  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /** 오너 세션 쿠키. 30일, HttpOnly, SameSite=Lax. https 요청에서만 Secure를 붙인다(로컬 http 개발 보호). */
 const OWNER_COOKIE = "acr_owner";
@@ -113,10 +117,18 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 }
 const fail = (e: ApiError) => json(e.status, { error: { code: e.code, message: e.message }, ...(e.details ?? {}) });
 
-/** 본문 상한. 헤더가 크기를 알려주면 읽기 전에, 아니면 스트림을 64KB까지만 읽어 자른다. */
-async function readJson(req: Request): Promise<any> {
-  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY) throw new ApiError(413, "body_too_large", "요청 본문이 너무 큽니다 (최대 64KB).");
-  const text = await readBounded(req);
+/** base64(D1 TEXT) → 바이트. 그림 응답에만 쓴다. */
+function base64Bytes(data: string): Uint8Array {
+  const bin = atob(data);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** 본문 상한. 헤더가 크기를 알려주면 읽기 전에, 아니면 스트림을 상한까지만 읽어 자른다. */
+async function readJson(req: Request, max = MAX_BODY): Promise<any> {
+  if (Number(req.headers.get("content-length") ?? 0) > max) throw new ApiError(413, "body_too_large", `요청 본문이 너무 큽니다 (최대 ${Math.floor(max / 1024)}KB).`);
+  const text = await readBounded(req, max);
   if (!text) return {};
   try {
     return JSON.parse(text);
@@ -125,7 +137,7 @@ async function readJson(req: Request): Promise<any> {
   }
 }
 
-async function readBounded(req: Request): Promise<string> {
+async function readBounded(req: Request, max = MAX_BODY): Promise<string> {
   if (!req.body) return "";
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -135,9 +147,9 @@ async function readBounded(req: Request): Promise<string> {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_BODY) {
+      if (size > max) {
         await reader.cancel().catch(() => {});
-        throw new ApiError(413, "body_too_large", "요청 본문이 너무 큽니다 (최대 64KB).");
+        throw new ApiError(413, "body_too_large", `요청 본문이 너무 큽니다 (최대 ${Math.floor(max / 1024)}KB).`);
       }
       chunks.push(value);
     }
@@ -293,14 +305,14 @@ export async function handleFetch(
 
   try {
     // ----- 오너 UI (정적 파일) -----
-    // 고정 경로("/", "/ui/...")와 web 빌드 산출물(/app/assets/index-<hash>.js|css)을 함께 서빙한다.
+    // 고정 경로("/", "/join-assets/...")와 web 빌드 산출물(/app/assets/index-<hash>.js|css)을 함께 서빙한다.
     if (method === "GET" && assets) {
       const fixed = UI_FILES[path];
       if (fixed) {
         const found = await assets.read(fixed[0]);
         if (found) return assetResponse(found.body, fixed[1]);
       }
-      if (/^\/(?:app|ui)\/[A-Za-z0-9._/-]+$/.test(path) && !path.includes("..")) {
+      if (/^\/(?:app|join-assets)\/[A-Za-z0-9._/-]+$/.test(path) && !path.includes("..")) {
         const name = path.slice(1);
         const ext = name.split(".").pop() ?? "";
         const type = STATIC_TYPES[ext];
@@ -349,6 +361,30 @@ export async function handleFetch(
       if (!safeEqualHex(await hashToken(bearer(req)), await hashToken(secret))) throw new ApiError(401, "unauthorized", "스케줄러 인증이 필요합니다.");
       const purged = await svc.purgeExpired();
       return json(200, { ok: true, purged });
+    }
+
+    // ----- 그림 첨부: 오너(쿠키 또는 Bearer)·비서(Authorization)만, 그 방을 볼 수 있는 경우 -----
+    // <img src> 는 헤더를 붙일 수 없으므로 오너 UI 는 쿠키로 받는다. 비서는 inbox 의 attachments[].url 을
+    // 같은 Bearer 토큰으로 GET 한다. 방 권한을 매번 확인하고, 없으면 404/403 으로 존재도 숨긴다.
+    if ((m = /^\/api\/attachments\/([A-Za-z0-9_-]+)$/.exec(path)) && method === "GET") {
+      const agent = await agentOrNull(svc, req);
+      const row = agent
+        ? await svc.attachmentForAgent(agent, m[1])
+        : await svc.attachmentForOwner((await requireOwner(svc, req)).scope, m[1]);
+      const bytes = base64Bytes(String(row.data ?? ""));
+      return new Response(bytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          "content-type": String(row.mime),
+          "content-length": String(bytes.byteLength),
+          // 로그아웃 뒤 같은 브라우저의 다음 사용자가 캐시로 그림을 다시 보지 못하게 저장하지 않는다.
+          "cache-control": "private, no-store",
+          "content-disposition": "inline",
+          "x-content-type-options": "nosniff",
+          "content-security-policy": "default-src 'none'; sandbox",
+          "referrer-policy": "no-referrer",
+        },
+      });
     }
 
     // ----- public: invite link (join request only) -----
@@ -480,7 +516,7 @@ export async function handleFetch(
       if ((m = /^\/api\/owner\/agents\/([^/]+)\/revoke$/.exec(path)) && method === "POST") { await svc.revokeAgent(room, m[1]); return json(200, { revoked: true }); }
       if ((m = /^\/api\/owner\/agents\/([^/]+)$/.exec(path)) && method === "DELETE") return json(200, await svc.deleteAgent(auth.scope, room, m[1]));
       if (path === "/api/owner/messages" && method === "GET") return json(200, await svc.ownerMessages(room, Number(url.searchParams.get("after") ?? 0), url.searchParams.get("limit") ?? undefined, auth.scope));
-      if (path === "/api/owner/messages" && method === "POST") { const r = await svc.postAsOwner(room, obj(await readJson(req))); return json(r.duplicate ? 200 : 201, r); }
+      if (path === "/api/owner/messages" && method === "POST") { const r = await svc.postAsOwner(room, obj(await readJson(req, MAX_MESSAGE_BODY))); return json(r.duplicate ? 200 : 201, r); }
       if ((m = /^\/api\/owner\/messages\/(\d+)$/.exec(path)) && method === "DELETE") { await svc.deleteMessage(room, Number(m[1])); return json(200, { deleted: true }); }
       throw new ApiError(404, "not_found", "없는 경로입니다.");
     }
@@ -537,7 +573,7 @@ export async function handleFetch(
         if (rest === "/ack" && method === "POST") return json(200, await svc.ack(agent, obj(await readJson(req)).seq, rid));
         if (rest === "/messages" && method === "GET") return json(200, await svc.readMessages(agent, Number(url.searchParams.get("after") ?? 0), url.searchParams.get("limit") ?? undefined, rid));
         if (rest === "/messages" && method === "POST") {
-          const r = await svc.postAsAgent(agent, obj(await readJson(req)), rid);
+          const r = await svc.postAsAgent(agent, obj(await readJson(req, MAX_MESSAGE_BODY)), rid);
           return json(r.duplicate ? 200 : 201, r);
         }
         // 상태 라벨만 바꿉니다(메시지를 쌓지 않는 가벼운 갱신).
@@ -563,7 +599,7 @@ export async function handleFetch(
       if (rest === "/messages" && method === "GET") { await svc.assertOwnerRoom(auth.scope, rid); return json(200, await svc.ownerMessages(rid, Number(url.searchParams.get("after") ?? 0), url.searchParams.get("limit") ?? undefined, auth.scope)); }
       if (rest === "/messages" && method === "POST") {
         await svc.assertOwnerRoom(auth.scope, rid);
-        const r = await svc.postAsOwner(rid, obj(await readJson(req)));
+        const r = await svc.postAsOwner(rid, obj(await readJson(req, MAX_MESSAGE_BODY)));
         return json(r.duplicate ? 200 : 201, r);
       }
       if ((m = /^\/messages\/(\d+)$/.exec(rest)) && method === "DELETE") { await svc.assertOwnerRoom(auth.scope, rid); await svc.deleteMessage(rid, Number(m[1])); return json(200, { deleted: true }); }
@@ -604,14 +640,14 @@ export async function handleFetch(
         // 예전에는 409 room_required 로 떨어져, 새 방에 배치된 비서의 기존 호출이 통째로 실패했다.
         // ack·messages 는 seq 가 방마다 독립이라 여전히 방을 지정해야 한다.
         const limit = url.searchParams.get("limit") ?? undefined;
-        const rooms = await svc.agentRooms(agent.id);
+        const roomCount = await svc.agentRoomCount(agent.id);
         // wait 도 단일 방과 같은 계약으로 넘긴다(집계 경로가 즉시 반환하면 롱폴링 클라이언트가 폭주한다).
-        if (rooms.length > 1) return json(200, await svc.inboxMany(agent, limit, url.searchParams.get("wait") ?? undefined, bearer(req)));
+        if (roomCount > 1) return json(200, await svc.inboxMany(agent, limit, url.searchParams.get("wait") ?? undefined, bearer(req)));
         return json(200, await svc.inbox(agent, limit, url.searchParams.get("wait") ?? undefined, bearer(req)));
       }
       if (path === "/api/ack" && method === "POST") return json(200, await svc.ack(agent, obj(await readJson(req)).seq));
       if (path === "/api/messages" && method === "GET") return json(200, await svc.readMessages(agent, Number(url.searchParams.get("after") ?? 0), url.searchParams.get("limit") ?? undefined));
-      if (path === "/api/messages" && method === "POST") { const r = await svc.postAsAgent(agent, obj(await readJson(req))); return json(r.duplicate ? 200 : 201, r); }
+      if (path === "/api/messages" && method === "POST") { const r = await svc.postAsAgent(agent, obj(await readJson(req, MAX_MESSAGE_BODY))); return json(r.duplicate ? 200 : 201, r); }
     }
     throw new ApiError(404, "not_found", "없는 경로입니다.");
   } catch (e) {

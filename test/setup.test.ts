@@ -128,7 +128,7 @@ test("관리자 키 무차별 대입: 자격 증명을 계속 틀리면 429", as
   assert.equal((await s.call("POST", "/api/admin/rooms", adminKey, { name: "정상 키" })).status, 201);
 });
 
-test("기본 화면(/)은 새 React UI 셸을, /ui/는 이전 콘솔을 CSP와 함께 서빙한다", async () => {
+test("기본 화면(/)은 새 React UI 셸을 CSP와 함께 서빙하고, 제거된 /ui/ 콘솔은 더 이상 없다", async () => {
   const s = await boot();
   const res = await fetch(s.base + "/");
   const html = await res.text();
@@ -155,14 +155,9 @@ test("기본 화면(/)은 새 React UI 셸을, /ui/는 이전 콘솔을 CSP와 �
   assert.equal((await fetch(s.base + "/app/../package.json")).status, 404);
   assert.equal((await fetch(s.base + "/app/%2e%2e/package.json")).status, 404, "인코딩된 경로 탈출도 막힌다");
 
-  // 이전 콘솔은 /ui/에서 그대로: 온보딩 화면과 스크립트가 남아 있고 키를 저장소에 남기지 않는다.
-  const legacy = await fetch(s.base + "/ui/");
-  const legacyHtml = await legacy.text();
-  assert.equal(legacy.status, 200);
-  for (const id of ["onboardPane", "createRoomBtn", "adminKey", "bootstrapBtn", "createdPane", "copyInviteOnlyBtn"]) {
-    assert.ok(legacyHtml.includes(`id="${id}"`), `${id} 누락`);
-  }
-  const legacyJs = await (await fetch(s.base + "/ui/app.js")).text();
-  assert.ok(!/localStorage\.(setItem|getItem)/.test(legacyJs), "관리자 키를 localStorage에 남기지 않는다");
-  assert.ok(/sessionStorage\.setItem\("acr_session"/.test(legacyJs));
+  // 구형 v1 콘솔은 2026-12-01 에 제거됐다. 남은 것은 초대 안내 페이지가 쓰는 정적 파일 두 개뿐이다.
+  assert.equal((await fetch(s.base + "/ui/")).status, 404, "제거된 콘솔");
+  assert.equal((await fetch(s.base + "/ui/app.js")).status, 404, "제거된 콘솔 스크립트");
+  assert.match((await fetch(s.base + "/join-assets/style.css")).headers.get("content-type") ?? "", /text\/css/);
+  assert.match((await fetch(s.base + "/join-assets/join.js")).headers.get("content-type") ?? "", /text\/javascript/);
 });

@@ -34,7 +34,8 @@ export type IconName =
   | "rooms"
   | "bot"
   | "search"
-  | "more";
+  | "more"
+  | "image";
 
 const PATHS: Record<IconName, JSX.Element> = {
   menu: <path d="M4 6h16M4 12h16M4 18h16" />,
@@ -156,6 +157,13 @@ const PATHS: Record<IconName, JSX.Element> = {
     <>
       <circle cx="11" cy="11" r="7" />
       <path d="M20 20l-3.6-3.6" />
+    </>
+  ),
+  image: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <circle cx="8.5" cy="9.5" r="1.8" />
+      <path d="M4 17l5.5-5.5 3.5 3.5 3-3L20 17" />
     </>
   ),
   more: (

@@ -41,7 +41,7 @@ function inlineNodes(line: string, agents: Agent[], keyBase: string): ReactNode[
         );
       case "mention":
         return (
-          <span key={key} className="mention-chip" data-agent={p.agent?.id}>
+          <span key={key} className={`mention-chip${p.everyone ? " is-everyone" : ""}`} data-agent={p.agent?.id}>
             {p.text}
           </span>
         );

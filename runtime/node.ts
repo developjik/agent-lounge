@@ -11,6 +11,8 @@ import type { SqlDb } from "../core/db.js";
 import { PostgresDb, createPostgresDb, detectPostgresUrl } from "./pg.js";
 
 const MAX_BODY = 64 * 1024;
+/** 그림 첨부(브라우저에서 줄인 base64)를 받는 경로만 넉넉히. 다른 API 는 64KB 그대로. */
+const MAX_MESSAGE_BODY = 4 * 1024 * 1024;
 
 export interface NodeRuntimeOptions {
   /** 테스트·임베딩용 주입. 없으면 환경변수로 Postgres/SQLite를 고른다. */
@@ -80,7 +82,14 @@ function requestUrl(req: IncomingMessage): URL {
   return new URL(req.url ?? "/", `${proto}://${host}`);
 }
 
-async function readBody(req: IncomingMessage): Promise<Uint8Array | null> {
+function bodyCap(path: string, method: string): number {
+  const m = method.toUpperCase();
+  if (m !== "POST") return MAX_BODY;
+  // /api/messages · /api/owner/messages · /api/rooms/:rid/messages · /mcp
+  return /(?:\/messages|\/mcp)$/.test(path) ? MAX_MESSAGE_BODY : MAX_BODY;
+}
+
+async function readBody(req: IncomingMessage, max = MAX_BODY): Promise<Uint8Array | null> {
   if (req.method === "GET" || req.method === "HEAD") return null;
   const chunks: Buffer[] = [];
   let size = 0;
@@ -91,7 +100,7 @@ async function readBody(req: IncomingMessage): Promise<Uint8Array | null> {
     req.on("data", (c: Buffer) => {
       if (tooLarge) return;
       size += c.length;
-      if (size > MAX_BODY) {
+      if (size > max) {
         tooLarge = true;
         req.pause();
         resolve();
@@ -102,7 +111,7 @@ async function readBody(req: IncomingMessage): Promise<Uint8Array | null> {
     req.on("end", () => resolve());
     req.on("error", (e) => (tooLarge ? resolve() : reject(e)));
   });
-  if (tooLarge) throw new ApiError(413, "body_too_large", "요청 본문이 너무 큽니다 (최대 64KB).");
+  if (tooLarge) throw new ApiError(413, "body_too_large", `요청 본문이 너무 큽니다 (최대 ${Math.floor(max / 1024)}KB).`);
   return chunks.length ? new Uint8Array(Buffer.concat(chunks)) : null;
 }
 
@@ -114,7 +123,7 @@ async function toWebRequest(req: IncomingMessage): Promise<Request> {
     if (Array.isArray(v)) for (const item of v) headers.append(k, item);
     else headers.set(k, String(v));
   }
-  const body = await readBody(req);
+  const body = await readBody(req, bodyCap(url.pathname, req.method ?? "GET"));
   return new Request(url, { method: req.method ?? "GET", headers, body: (body ?? undefined) as unknown as BodyInit | undefined });
 }
 

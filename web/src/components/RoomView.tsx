@@ -135,6 +135,7 @@ export function RoomView({ roomId, store, workspace, isWide, onBack }: Props) {
         kind: input.kind,
         recipient: input.recipient || undefined,
         reply_to: input.reply_to,
+        attachments: input.attachments,
       });
       // 전송이 끝난 뒤 정리하되, 그 사이 사용자가 '다음 메시지'의 수신자·답장을 새로 골랐다면
       // 지우지 않는다 — 지우면 한 비서에게 보내려던 다음 글이 방 전체로 나간다.
@@ -395,6 +396,7 @@ export function RoomView({ roomId, store, workspace, isWide, onBack }: Props) {
           onSend={send}
           seed={seed}
           focusNonce={focusComposer}
+          notify={notify}
         />
       </div>
 

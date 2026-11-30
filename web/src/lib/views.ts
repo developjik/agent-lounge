@@ -52,6 +52,8 @@ export function optimisticMessage(input: {
   recipient?: { id: string; name: string } | null;
   reply_to?: number | null;
   created_at?: string;
+  /** 전송 중 미리보기용 그림(data URL). 서버 응답이 오면 실제 첨부로 바뀐다. */
+  attachments?: Message["attachments"];
 }): Message {
   return {
     seq: input.seq,
@@ -67,6 +69,7 @@ export function optimisticMessage(input: {
     context_category: "none",
     created_at: input.created_at ?? new Date().toISOString(),
     delivery: null,
+    ...(input.attachments && input.attachments.length ? { attachments: input.attachments } : {}),
     pending: true,
   };
 }

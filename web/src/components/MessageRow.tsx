@@ -181,7 +181,7 @@ export function MessageRow({ m, prev, agents, bySeq, flash, onQuoteReply, onMent
           <button type="button" className="reply-quote" onClick={() => onJump(m.reply_to!)} aria-label="원문으로 이동">
             {parent ? (
               <>
-                <strong>{senderName(parent)}</strong> · {parent.deleted ? "삭제된 메시지" : plainPreview(parent.content)}
+                <strong>{senderName(parent)}</strong> · {parent.deleted ? "삭제된 메시지" : plainPreview(parent.content) || (parent.attachments?.length ? "사진" : "")}
               </>
             ) : (
               <>원문을 불러오지 못했습니다</>
@@ -190,7 +190,27 @@ export function MessageRow({ m, prev, agents, bySeq, flash, onQuoteReply, onMent
         ) : null}
 
         <div className="msg-rich">
-          {m.deleted ? <span className="italic">삭제된 메시지입니다</span> : <RichText content={m.content ?? ""} agents={agents} />}
+          {m.deleted ? (
+            <span className="italic">삭제된 메시지입니다</span>
+          ) : m.content || !m.attachments?.length ? (
+            <RichText content={m.content ?? ""} agents={agents} />
+          ) : null}
+          {!m.deleted && m.attachments?.length ? (
+            <div className={`msg-images${m.attachments.length > 1 ? " is-multi" : ""}`}>
+              {m.attachments.map((a) => (
+                <a
+                  key={a.id}
+                  className="msg-image"
+                  href={a.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={a.name || "그림 크게 보기"}
+                >
+                  <img src={a.url} alt={a.name || "첨부한 그림"} loading="lazy" decoding="async" />
+                </a>
+              ))}
+            </div>
+          ) : null}
         </div>
 
         {pending ? (
