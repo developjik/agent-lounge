@@ -73,6 +73,19 @@ export interface RoomDetail {
   members: RoomMember[];
 }
 
+/** 참여자가 스스로 남기는 턴 상태 라벨(서버 core/service.ts 의 turnView 와 같은 모양). */
+export type TurnStatus = "reviewing" | "needs_approval" | "deferred" | "idle";
+
+export interface TurnState {
+  status: TurnStatus | string;
+  /** 한 줄 사유(예: 결제 확인 필요). */
+  note: string | null;
+  /** 이 상태가 가리키는 메시지 seq. */
+  target_seq: number | null;
+  /** 상태를 마지막으로 바꾼 시각. idle 이면 null. */
+  since: string | null;
+}
+
 export interface RoomMember {
   agent_id: string;
   name: string;
@@ -84,7 +97,11 @@ export interface RoomMember {
   history_floor_seq: number;
   fetched_seq: number;
   acked_seq: number;
+  /** 신원 단위 마지막 확인(모든 방의 요청). */
   last_seen: string | null;
+  /** 이 방에서의 마지막 확인(읽기·ack·전송). 없으면 last_seen 과 같은 값. */
+  last_seen_at?: string | null;
+  turn?: TurnState;
 }
 
 export type RoomHealth = "ok" | "idle" | "needs_input" | "paused";
@@ -101,6 +118,9 @@ export interface Agent {
   fetched_seq: number;
   acked_seq: number;
   last_seen: string | null;
+  /** 이 방에서의 마지막 확인 시각(참여자 칩이 상태 라벨 옆에 함께 보여 준다). */
+  last_seen_at?: string | null;
+  turn?: TurnState;
 }
 
 /** 관제실 방 타일. GET /api/workspaces/:wid/overview 의 rooms[] */
@@ -119,6 +139,17 @@ export interface RoomCard {
   health: RoomHealth;
   /** 내가 아직 읽지 않은 답할 것(질문·나에게 온 글·시스템 안내)이 있는 방. "답변 필요 n곳" 과 같은 술어. */
   needs_attention?: boolean;
+  /** 이 방에서 눈에 보이는 턴 상태(검토 중·승인 필요·답 보류). 없으면 필드 자체가 없다. */
+  turns?: RoomTurn[];
+}
+
+/** 방 카드용 턴 상태 한 건(누가·무엇을·언제부터). */
+export interface RoomTurn {
+  agent_id: string;
+  name: string;
+  status: TurnStatus | string;
+  note: string | null;
+  since: string | null;
 }
 
 /** 개요의 비서 요약(방 이름 대신 방 ID 목록). */
@@ -207,6 +238,11 @@ export interface Message {
   context_category: string;
   created_at: string;
   delivery: DeliveryState | null;
+  /**
+   * 아직 서버 응답을 기다리는 낙관 메시지(전송 중). 화면에만 있고 seq 는 임시 값이다.
+   * 서버 응답이 오면 실제 메시지로 바뀌고 이 표시는 사라진다.
+   */
+  pending?: boolean;
 }
 
 export interface OwnerMessagesPage {

@@ -161,6 +161,11 @@ const SQLITE_BASE = [
     history_floor INTEGER NOT NULL DEFAULT 0,
     fetched_seq INTEGER NOT NULL DEFAULT 0,
     acked_seq INTEGER NOT NULL DEFAULT 0,
+    turn_status TEXT NOT NULL DEFAULT 'idle',
+    turn_note TEXT,
+    turn_seq INTEGER,
+    turn_at INTEGER,
+    last_seen_at INTEGER,
     invited_at INTEGER,
     joined_at INTEGER,
     removed_at INTEGER,
@@ -412,6 +417,11 @@ const PG_BASE = [
     history_floor INTEGER NOT NULL DEFAULT 0,
     fetched_seq INTEGER NOT NULL DEFAULT 0,
     acked_seq INTEGER NOT NULL DEFAULT 0,
+    turn_status TEXT NOT NULL DEFAULT 'idle',
+    turn_note TEXT,
+    turn_seq INTEGER,
+    turn_at BIGINT,
+    last_seen_at BIGINT,
     invited_at BIGINT,
     joined_at BIGINT,
     removed_at BIGINT,
@@ -519,12 +529,20 @@ export function addedColumns(dialect: "sqlite" | "postgres"): Array<{ table: str
     { table: "invites", column: "kind", ddl: "ALTER TABLE invites ADD COLUMN kind TEXT NOT NULL DEFAULT 'room'" },
     { table: "join_requests", column: "kind", ddl: "ALTER TABLE join_requests ADD COLUMN kind TEXT NOT NULL DEFAULT 'room'" },
     { table: "join_requests", column: "existing_agent", ddl: "ALTER TABLE join_requests ADD COLUMN existing_agent INTEGER NOT NULL DEFAULT 0" },
+    // v7: 참여자별 턴 상태 라벨과 방 단위 마지막 확인 시각(room_members). 전부 추가만 한다(무중단).
+    { table: "room_members", column: "turn_status", ddl: "ALTER TABLE room_members ADD COLUMN turn_status TEXT NOT NULL DEFAULT 'idle'" },
+    { table: "room_members", column: "turn_note", ddl: "ALTER TABLE room_members ADD COLUMN turn_note TEXT" },
+    { table: "room_members", column: "turn_seq", ddl: "ALTER TABLE room_members ADD COLUMN turn_seq INTEGER" },
+    { table: "room_members", column: "turn_at", ddl: `ALTER TABLE room_members ADD COLUMN turn_at ${ts}` },
+    { table: "room_members", column: "last_seen_at", ddl: `ALTER TABLE room_members ADD COLUMN last_seen_at ${ts}` },
   ];
 }
 
 /** 마이그레이션 기록 확인용 스키마 버전. DDL을 바꾸면 올린다. */
 // v6 = agent_webhooks 추가(에이전트별 웹훅 푸시). v5 DB는 첫 요청에서 이 테이블만 추가된다.
-export const SCHEMA_VERSION = 6;
+// v7 = room_members 에 턴 상태 라벨(turn_status·turn_note·turn_seq·turn_at)과 방 단위 마지막 확인(last_seen_at) 컬럼 추가.
+//      v6 DB는 첫 요청에서 이 컬럼들만 ALTER 로 붙는다(기존 행은 turn_status='idle' 기본값).
+export const SCHEMA_VERSION = 7;
 
 /** 백필·불변식 검증이 다루는 테이블(테스트가 재사용). */
 export const V5_TABLES = ["owners", "owner_sessions", "workspaces", "room_members", "owner_reads", "upgrade_tickets"];

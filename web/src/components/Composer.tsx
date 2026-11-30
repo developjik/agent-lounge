@@ -170,16 +170,22 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
     el?.focus();
   }
 
+  /**
+   * 낙관적 전송: 엔터/전송을 누른 즉시 입력창을 비우고(피드는 useWorkspace 가 임시 메시지로 먼저 그린다)
+   * 서버 응답을 기다리지 않는다. 실패하면 보내려던 글을 되돌려 다시 보낼 수 있게 하고, 호출부가 토스트로 알린다.
+   */
   async function submit() {
     const content = text.trim();
-    if (!content || sending) return;
+    if (!content) return;
+    const draft = text;
+    setText("");
+    setMention(null);
     setSending(true);
     try {
       await onSend({ content, kind: SEND_KIND, recipient, reply_to: replyTo?.seq });
-      setText("");
-      setMention(null);
     } catch {
-      // 호출부가 오류를 알린다. 입력 내용은 남겨 두어 다시 보낼 수 있게 한다.
+      // 그 사이에 다른 글을 쓰기 시작했으면 덮지 않는다(초안 보존).
+      setText((prev) => (prev ? prev : draft));
     } finally {
       setSending(false);
     }

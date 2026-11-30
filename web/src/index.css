@@ -1343,6 +1343,110 @@ button {
   font-size: 12.5px;
   color: var(--acr-muted);
 }
+
+/*
+ * 참여자 상태 줄(방 머리 아래 한 줄). 이름 · 마지막 확인 · 턴 상태 배지.
+ * 상태 라벨은 의도, 오른쪽의 마지막 확인은 신선도다 — 둘은 항상 같은 칩에 붙어 있다.
+ * 모바일에서는 한 줄 가로 스크롤(대화 높이를 잡아먹지 않게).
+ */
+.room-people {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--acr-line);
+  background: var(--acr-surface);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.room-people::-webkit-scrollbar {
+  display: none;
+}
+.person {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  max-width: 260px;
+  padding: 2px 8px 2px 6px;
+  border: 1px solid var(--acr-line);
+  border-radius: 999px;
+  background: var(--acr-surface);
+  font-size: 11.5px;
+  color: var(--acr-ink);
+  cursor: pointer;
+}
+.person:hover {
+  border-color: var(--acr-line-strong);
+  background: var(--acr-surface-2);
+}
+.person-name {
+  font-weight: 700;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.person-seen {
+  color: var(--acr-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.person-turn {
+  display: inline-flex;
+  align-items: center;
+  max-width: 150px;
+  padding: 0px 6px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.person-turn[data-turn="reviewing"],
+.turn-tag[data-turn="reviewing"],
+.rl-turn[data-turn="reviewing"] {
+  color: var(--acr-accent-text);
+  background: var(--acr-accent-soft);
+}
+.person-turn[data-turn="needs_approval"],
+.turn-tag[data-turn="needs_approval"],
+.rl-turn[data-turn="needs_approval"] {
+  color: var(--acr-wait);
+  background: color-mix(in oklab, var(--acr-wait) 12%, transparent);
+}
+.person-turn[data-turn="deferred"],
+.turn-tag[data-turn="deferred"],
+.rl-turn[data-turn="deferred"] {
+  color: var(--acr-muted);
+  background: var(--acr-surface-2);
+}
+.turn-tag {
+  border-color: currentColor !important;
+  font-weight: 700;
+}
+.rl-turn {
+  flex: none;
+  max-width: 140px;
+  padding: 0px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 아직 서버 응답을 기다리는 낙관 메시지: 살짝 흐리게, 전달 상태 대신 '보내는 중'. */
+.msg.is-pending {
+  opacity: 0.72;
+}
+.msg-notice.is-pending {
+  color: var(--acr-faint);
+}
 .pins {
   display: flex;
   flex-wrap: wrap;

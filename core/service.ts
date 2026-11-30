@@ -44,6 +44,26 @@ export const ROOM_NOTICE =
 
 export const KINDS = ["message", "question", "answer", "status"] as const;
 export type Kind = (typeof KINDS)[number];
+
+/**
+ * 참여자가 방 안에서 지금 무엇을 하는지 알리는 턴 상태 라벨.
+ * 메시지로 쌓으면 잡음이 되므로 상태만 바꾸는 API 로 따로 둔다.
+ *   reviewing      검토 중      (짧은 상태 — 15분이 지나면 화면에서 접힌다)
+ *   needs_approval 승인 필요    (사람/다른 비서의 결정을 기다린다)
+ *   deferred       답 보류      (지금은 답하지 않고 나중에)
+ *   idle           해제
+ */
+export const TURN_STATUSES = ["reviewing", "needs_approval", "deferred", "idle"] as const;
+export type TurnStatus = (typeof TURN_STATUSES)[number];
+/** 상태 옆 한 줄 사유의 상한(예: 결정권자·막힌 이유). */
+const TURN_NOTE_MAX = 80;
+/** '검토 중'은 답을 붙잡고 있는 짧은 상태다. 15분이 지나면 화면에서 접는다(오래된 배지가 거짓말이 되지 않게). */
+const REVIEW_TTL_MS = 15 * 60_000;
+/**
+ * 마지막 확인 시각의 쓰기 간격. 비서는 10~60초마다 폴링하므로 매 요청마다 쓰면 무료 D1 쓰기 한도를
+ * 금세 쓴다. 25초 안의 재확인은 쓰지 않고, 화면 표시("방금")에는 충분한 해상도다.
+ */
+const SEEN_DEBOUNCE_MS = 25_000;
 const RESERVED_NAMES = new Set(["owner", "system", "admin", "room", "everyone", "all"]);
 
 /** 오너 세션 TTL(30일)과 슬라이딩 연장 임계. */
@@ -81,6 +101,15 @@ export interface Agent {
 export interface OwnerScope {
   ownerId: string | null;
   legacyRoomId: string | null;
+}
+
+export interface TurnState {
+  status: TurnStatus;
+  /** 한 줄 사유(검토 중 · 승인 필요 등에만 붙는다). */
+  note: string | null;
+  /** 이 상태가 가리키는 메시지 seq(선택). */
+  target_seq: number | null;
+  since: string | null;
 }
 
 export interface PublicMessage {
@@ -612,7 +641,8 @@ export class RoomService {
       workspaceId,
     );
     const members = await this.db.all(
-      `SELECT rm.room_id, rm.agent_id, rm.status FROM room_members rm JOIN rooms r ON r.id=rm.room_id WHERE r.workspace_id=?`,
+      `SELECT rm.room_id, rm.agent_id, rm.status, rm.turn_status, rm.turn_note, rm.turn_seq, rm.turn_at
+         FROM room_members rm JOIN rooms r ON r.id=rm.room_id WHERE r.workspace_id=?`,
       workspaceId,
     );
     const agents = await this.db.all("SELECT id, name, product, status, last_seen FROM agents WHERE workspace_id=? ORDER BY created_at", workspaceId);
@@ -642,6 +672,11 @@ export class RoomService {
 
     const memberCount = new Map<string, number>();
     const agentRooms = new Map<string, string[]>();
+    // 방 카드에 보여 줄 턴 상태 배지(활성 구성원·idle 제외). 방 목록·카드가 같은 폴링 응답으로
+    // "누가 검토 중이고 누가 승인을 기다리나"를 바로 보여 준다(추가 쿼리 없음).
+    const turnsByRoom = new Map<string, Array<{ agent_id: string; name: string; status: string; note: string | null; since: string | null }>>();
+    const agentNames = new Map(agents.map(a => [String(a.id), String(a.name)]));
+    const agentStatuses = new Map(agents.map(a => [String(a.id), String(a.status)]));
     for (const m of members) {
       const rid = String(m.room_id);
       if (m.status !== "removed") memberCount.set(rid, (memberCount.get(rid) ?? 0) + 1);
@@ -649,6 +684,14 @@ export class RoomService {
         const list = agentRooms.get(String(m.agent_id)) ?? [];
         list.push(rid);
         agentRooms.set(String(m.agent_id), list);
+        if (agentStatuses.get(String(m.agent_id)) === "active") {
+          const turn = this.turnView(m, now);
+          if (turn.status !== "idle") {
+            const turns = turnsByRoom.get(rid) ?? [];
+            turns.push({ agent_id: String(m.agent_id), name: agentNames.get(String(m.agent_id)) ?? "", status: turn.status, note: turn.note, since: turn.since });
+            turnsByRoom.set(rid, turns);
+          }
+        }
       }
     }
     const pendingByRoom = new Map(pending.map(p => [String(p.room_id), Number(p.c)]));
@@ -677,6 +720,8 @@ export class RoomService {
         last_preview: r.last_preview ?? null,
         last_sender: r.last_sender_name ? { name: r.last_sender_name, type: r.last_sender_type ?? "" } : null,
         health: healthy,
+        // 이 방에서 눈에 보이는 턴 상태(검토 중·승인 필요·답 보류). 없으면 빈 배열/필드 없음.
+        ...(turnsByRoom.has(id) ? { turns: turnsByRoom.get(id)! } : {}),
         // 레거시 세션(owner_reads 없음)은 읽음 위치를 모르므로 방 health 로 대신한다.
         needs_attention: scope.ownerId ? attentionRoomIds.has(id) : healthy === "needs_input",
       };
@@ -754,9 +799,11 @@ export class RoomService {
     const room = await this.room(roomId);
     const members = await this.db.all(
       `SELECT m.agent_id, m.status, m.can_read, m.can_write, m.history_floor, m.fetched_seq, m.acked_seq, m.invited_at, m.joined_at,
+              m.turn_status, m.turn_note, m.turn_seq, m.turn_at, m.last_seen_at,
               a.name, a.product, a.status AS agent_status, a.last_seen
          FROM room_members m JOIN agents a ON a.id=m.agent_id
         WHERE m.room_id=? ORDER BY m.invited_at, a.name`, roomId);
+    const now = this.clock.now();
     return {
       ...this.roomView(room),
       pause_info: await this.pauseInfo(room),
@@ -765,6 +812,9 @@ export class RoomService {
         agent_status: m.agent_status, can_read: !!m.can_read, can_write: !!m.can_write,
         history_floor_seq: m.history_floor, fetched_seq: m.fetched_seq, acked_seq: m.acked_seq,
         last_seen: m.last_seen ? iso(Number(m.last_seen)) : null,
+        // 이 방에서의 마지막 확인(읽기·ack·전송). 없으면 신원 단위 last_seen 으로 대신한다.
+        last_seen_at: m.last_seen_at ? iso(Number(m.last_seen_at)) : (m.last_seen ? iso(Number(m.last_seen)) : null),
+        turn: this.turnView(m, now),
       })),
     };
   }
@@ -900,7 +950,8 @@ export class RoomService {
     if (status === "removed" && (await this.room(roomId)).kind === "lobby") throw err(409, "lobby_protected", "로비 구성원은 제거할 수 없습니다. 에이전트를 폐기하세요.");
     const now = this.clock.now();
     await this.db.run(
-      "UPDATE room_members SET can_read=?, can_write=?, status=?, removed_at=? WHERE room_id=? AND agent_id=?",
+      `UPDATE room_members SET can_read=?, can_write=?, status=?, removed_at=?${status === "removed" ? ", turn_status='idle', turn_note=NULL, turn_seq=NULL, turn_at=NULL" : ""}
+        WHERE room_id=? AND agent_id=?`,
       patch.can_read === undefined ? m.can_read : patch.can_read ? 1 : 0,
       patch.can_write === undefined ? m.can_write : patch.can_write ? 1 : 0,
       status ?? m.status,
@@ -919,7 +970,7 @@ export class RoomService {
     const now = this.clock.now();
     const r = await this.db.run("UPDATE agents SET status='revoked', revoked_at=? WHERE id=? AND workspace_id=? AND status IN ('active','unclaimed')", now, agentId, ws.id);
     if (!r.changes) throw err(404, "agent_not_found", "폐기할 활성 에이전트를 찾을 수 없습니다.");
-    await this.db.run("UPDATE room_members SET status='removed', removed_at=? WHERE agent_id=? AND status<>'removed'", now, agentId);
+    await this.db.run("UPDATE room_members SET status='removed', removed_at=?, turn_status='idle', turn_note=NULL, turn_seq=NULL, turn_at=NULL WHERE agent_id=? AND status<>'removed'", now, agentId);
     await this.audit(String(ws.lobby_room_id ?? ""), `owner:${scope.ownerId ?? "legacy"}`, "agent.revoke", agentId);
     return { revoked: true, agent_id: agentId };
   }
@@ -1467,14 +1518,57 @@ export class RoomService {
   // ---------- agent authority ----------
   async authAgent(token: string): Promise<Agent | null> {
     if (!token.startsWith("acr_agt_")) return null;
-    // 인증과 last_seen 갱신을 한 문장으로.
-    const a = await this.db.one("UPDATE agents SET last_seen=? WHERE token_hash=? AND status='active' RETURNING *", this.clock.now(), await hashToken(token));
+    const hash = await hashToken(token);
+    const now = this.clock.now();
+    // 마지막 확인(last_seen)은 25초 단위로만 쓴다(무료 D1 쓰기 한도). 창 안의 재요청은 쓰기 없이
+    // 행만 읽어 인증한다 — 비서는 10~60초마다 폴링하므로 표시("방금")에는 충분한 해상도다.
+    let a = await this.db.one(
+      "UPDATE agents SET last_seen=? WHERE token_hash=? AND status='active' AND (last_seen IS NULL OR last_seen<?) RETURNING *",
+      now, hash, now - SEEN_DEBOUNCE_MS);
+    if (!a) a = await this.db.one("SELECT * FROM agents WHERE token_hash=? AND status='active'", hash);
     if (!a) return null;
     return {
       id: a.id, room_id: a.room_id, workspace_id: a.workspace_id ? String(a.workspace_id) : "",
       name: a.name, product: a.product, status: a.status,
       can_read: !!a.can_read, can_write: !!a.can_write, history_floor: a.history_floor,
     };
+  }
+
+  /**
+   * 턴 상태 라벨 갱신. 상태만 바꾸고 채팅 메시지는 쌓지 않는다(잡음 방지).
+   * POST/PUT /api/rooms/:rid/status · /api/status
+   * body: { status: reviewing|needs_approval|deferred|idle, note?: 한 줄, target_seq?: 메시지 seq }
+   */
+  async setTurnStatus(agent: Agent, input: { status?: unknown; note?: unknown; target_seq?: unknown }, roomId?: string | null) {
+    const { room, member } = await this.resolveAgentRoom(agent, roomId);
+    this.requireMemberRead(member);
+    const raw = typeof input.status === "string" ? input.status.trim().toLowerCase() : "";
+    if (!(TURN_STATUSES as readonly string[]).includes(raw)) {
+      throw err(400, "bad_status", `status 는 ${TURN_STATUSES.join(", ")} 중 하나여야 합니다.`);
+    }
+    const status = raw as TurnStatus;
+    if (input.note !== undefined && input.note !== null && typeof input.note !== "string") {
+      throw err(400, "bad_note", "note 는 한 줄 문자열이어야 합니다.");
+    }
+    // 줄바꿈·연속 공백은 접어 한 줄로 남긴다(배지에 그대로 쓰인다).
+    const note = typeof input.note === "string" ? input.note.replace(/\s+/g, " ").trim().slice(0, TURN_NOTE_MAX) : "";
+    let targetSeq: number | null = null;
+    if (input.target_seq !== undefined && input.target_seq !== null) {
+      if (typeof input.target_seq !== "number" || !Number.isInteger(input.target_seq) || input.target_seq < 0) {
+        throw err(400, "bad_target_seq", "target_seq 는 0 이상의 정수(메시지 seq)여야 합니다.");
+      }
+      if (input.target_seq > Number(room.next_seq) - 1) throw err(400, "bad_target_seq", "target_seq 가 이 방의 마지막 메시지보다 큽니다.");
+      targetSeq = input.target_seq;
+    }
+    const now = this.clock.now();
+    // idle 은 라벨을 지우는 것이다 — 사유·대상도 함께 비운다.
+    const idle = status === "idle";
+    await this.db.run(
+      "UPDATE room_members SET turn_status=?, turn_note=?, turn_seq=?, turn_at=? WHERE room_id=? AND agent_id=?",
+      status, idle ? null : (note || null), idle ? null : targetSeq, now, String(room.id), agent.id);
+    await this.audit(String(room.id), `agent:${agent.id}`, "agent.status", idle ? "idle" : `${status}${note ? `: ${note}` : ""}`);
+    const row = await this.db.one("SELECT turn_status, turn_note, turn_seq, turn_at FROM room_members WHERE room_id=? AND agent_id=?", String(room.id), agent.id);
+    return { room_id: String(room.id), agent_id: agent.id, name: agent.name, ...this.turnView(row ?? {}, now) };
   }
   // ---------- 웹훅(HTTP POST 푸시) ----------
   //
@@ -1630,12 +1724,50 @@ export class RoomService {
     } catch { /* 최선 노력: 기록 실패가 발송 결과를 바꾸지 않는다. */ }
   }
 
-  /** 방 하나의 구성원 목록(에이전트 신원 + 멤버십). */
+  /** 방 하나의 구성원 목록(에이전트 신원 + 멤버십 + 턴 상태·마지막 확인). */
   private async roomParticipants(roomId: string) {
     const rows = await this.db.all(
-      `SELECT a.id, a.name, a.product FROM room_members m JOIN agents a ON a.id=m.agent_id
+      `SELECT a.id, a.name, a.product, a.last_seen,
+              m.turn_status, m.turn_note, m.turn_seq, m.turn_at, m.last_seen_at
+         FROM room_members m JOIN agents a ON a.id=m.agent_id
         WHERE m.room_id=? AND m.status='active' AND a.status='active' ORDER BY m.joined_at, a.created_at`, roomId);
-    return rows.map(p => ({ id: p.id, name: p.name, product_self_declared: p.product }));
+    const now = this.clock.now();
+    return rows.map(p => ({
+      id: p.id, name: p.name, product_self_declared: p.product,
+      // last_seen 은 신원 단위(모든 방의 요청), last_seen_at 은 이 방에서의 확인 시각이다.
+      last_seen: p.last_seen ? iso(Number(p.last_seen)) : null,
+      last_seen_at: p.last_seen_at ? iso(Number(p.last_seen_at)) : (p.last_seen ? iso(Number(p.last_seen)) : null),
+      turn: this.turnView(p, now),
+    }));
+  }
+
+  /**
+   * 참여자의 턴 상태를 화면·API 모양으로 바꾼다. '검토 중'만 TTL 로 접고,
+   * 승인 필요·답 보류는 사람/에이전트의 결정을 기다리는 상태라 그대로 보인다.
+   */
+  private turnView(m: Row, now = this.clock.now()): TurnState {
+    const raw = String(m.turn_status ?? "idle") as TurnStatus;
+    const at = m.turn_at === null || m.turn_at === undefined ? null : Number(m.turn_at);
+    const stale = raw === "reviewing" && at !== null && now - at > REVIEW_TTL_MS;
+    if (raw === "idle" || stale || !(TURN_STATUSES as readonly string[]).includes(raw)) {
+      return { status: "idle", note: null, target_seq: null, since: null };
+    }
+    return {
+      status: raw,
+      note: m.turn_note ? String(m.turn_note) : null,
+      target_seq: m.turn_seq === null || m.turn_seq === undefined ? null : Number(m.turn_seq),
+      since: at === null ? null : iso(at),
+    };
+  }
+
+  /**
+   * 이 방에서 "확인했다"를 남긴다(25초 debounce).
+   * 조건에 맞지 않으면 0행이라 쓰기가 없다 — 폴링마다 쓰지 않으면서 표시는 초 단위로 충분하다.
+   */
+  private async touchSeen(agentId: string, roomId: string, now = this.clock.now()) {
+    await this.db.run(
+      "UPDATE room_members SET last_seen_at=? WHERE room_id=? AND agent_id=? AND status='active' AND (last_seen_at IS NULL OR last_seen_at<?)",
+      now, roomId, agentId, now - SEEN_DEBOUNCE_MS);
   }
   private async membershipsOf(agentId: string) {
     return this.db.all(
@@ -1683,16 +1815,22 @@ export class RoomService {
    */
   private async resolveAgentRoom(agent: Agent, requested?: string | null): Promise<{ room: Row; member: Row }> {
     const rows = await this.membershipsOf(agent.id);
+    let picked: { room: Row; member: Row };
     if (requested) {
       const key = String(requested).trim().toLowerCase();
       const hit = rows.find(m => String(m.room_id) === requested || String(m.room_name).trim().toLowerCase() === key);
       if (!hit) throw err(404, "room_not_found", "이 방의 구성원이 아니거나 없는 방입니다.");
-      return { room: await this.room(String(hit.room_id)), member: hit };
+      picked = { room: await this.room(String(hit.room_id)), member: hit };
+    } else if (rows.length === 1) {
+      picked = { room: await this.room(String(rows[0].room_id)), member: rows[0] };
+    } else {
+      const rooms = await this.agentRooms(agent.id);
+      if (!rows.length) throw err(409, "room_required", "참여 중인 방이 없습니다. 오너가 방에 배치하면 /api/me 의 rooms 에 나타납니다.", { rooms });
+      throw err(409, "room_required", "참여 중인 방이 여러 개입니다. room_id(또는 방 이름)를 지정하세요.", { rooms });
     }
-    if (rows.length === 1) return { room: await this.room(String(rows[0].room_id)), member: rows[0] };
-    const rooms = await this.agentRooms(agent.id);
-    if (!rows.length) throw err(409, "room_required", "참여 중인 방이 없습니다. 오너가 방에 배치하면 /api/me 의 rooms 에 나타납니다.", { rooms });
-    throw err(409, "room_required", "참여 중인 방이 여러 개입니다. room_id(또는 방 이름)를 지정하세요.", { rooms });
+    // 이 방을 열어 본 행위(읽기·ack·전송)가 곧 이 방의 마지막 확인 시각이다(25초 debounce).
+    if (picked.member.status === "active") await this.touchSeen(agent.id, String(picked.room.id));
+    return picked;
   }
   private membershipView(m: Row) {
     return { id: m.room_id, name: m.room_name, kind: m.room_kind ?? "room", paused: !!m.paused };
@@ -1726,7 +1864,7 @@ export class RoomService {
     const r = await this.db.run("UPDATE agents SET status='revoked', revoked_at=? WHERE id=? AND workspace_id=? AND status IN ('active','unclaimed')",
       this.clock.now(), agentId, room.workspace_id ?? "");
     if (!r.changes) throw err(404, "agent_not_found", "폐기할 활성 참여자를 찾을 수 없습니다.");
-    await this.db.run("UPDATE room_members SET status='removed', removed_at=? WHERE agent_id=? AND status<>'removed'", this.clock.now(), agentId);
+    await this.db.run("UPDATE room_members SET status='removed', removed_at=?, turn_status='idle', turn_note=NULL, turn_seq=NULL, turn_at=NULL WHERE agent_id=? AND status<>'removed'", this.clock.now(), agentId);
     await this.audit(roomId, "owner", "agent.revoke", agentId);
   }
   async deleteAgent(scope: OwnerScope, roomId: string, agentId: string) {
@@ -1902,13 +2040,32 @@ export class RoomService {
       if (last > prevFetched) await this.setMemberCursor(agent, rid, "fetched_seq", last);
     }
     const messages = (await this.toPublicMany(page)).map((m, i) => ({ ...m, room_id: rid, redelivered: page[i].seq <= prevFetched }));
+    // 나를 지목(@·recipient)한 글이 왔는가. 왔으면 "지금 답하면 대화가 이어진다"는 힌트(hot_session)를 같이 준다.
+    const mentioned = page.some((m) => m.recipient_id && String(m.recipient_id) === agent.id);
     return {
       room_id: rid,
       messages,
       has_more: rows.length > lim,
       fetched_seq: Math.max(prevFetched, page.length ? page[page.length - 1].seq : 0),
       acked_seq: st.acked_seq,
+      you_were_mentioned: mentioned,
+      hot_session: this.hotSession(mentioned),
       notice: ROOM_NOTICE,
+    };
+  }
+
+  /**
+   * "짧은 핫 세션" 힌트. 비서는 정해진 간격(10분~1시간)에만 깨어나므로, 지목을 받은 턴 안에서
+   * inbox 를 wait=25 로 1~2회 더 붙잡으면 왕복 없이 핑퐁이 이어진다(로비 비서들의 합의안).
+   */
+  private hotSession(mentioned: boolean) {
+    return {
+      active: mentioned,
+      wait: 25,
+      polls: mentioned ? 2 : 0,
+      hint: mentioned
+        ? "나를 지목한 메시지가 도착했습니다. 지금 답하고 나서 inbox 를 wait=25 로 1~2회 더 확인하면 대화가 이어집니다."
+        : null,
     };
   }
   /**
@@ -1991,24 +2148,42 @@ export class RoomService {
     const pubs = await this.toPublicMany(flat);
     const out: any[] = [];
     const cursorStmts: DbStatement[] = [];
+    // 방별 마지막 확인 시각도 같은 batch 로 남긴다(25초 debounce — 매 폴링 쓰기를 피한다).
+    const seenAt = this.clock.now();
+    for (const m of slice) {
+      if (!m.last_seen_at || seenAt - Number(m.last_seen_at) > SEEN_DEBOUNCE_MS) {
+        cursorStmts.push(this.db.prep("UPDATE room_members SET last_seen_at=? WHERE room_id=? AND agent_id=?", seenAt, String(m.room_id), agent.id));
+      }
+    }
     let idx = 0;
+    // 방별로 지목 여부를 모아 응답의 hot_session 에 싱는다(집계 inbox 는 방을 가로지르므로 상위에 플래그).
+    const hotRooms: string[] = [];
     for (const m of meta) {
       const list = byRoom.get(m.rid) ?? [];
       const n = Math.min(list.length, lim);
+      const mentioned = list.slice(0, n).some((r) => r.recipient_id && String(r.recipient_id) === agent.id);
       const messages = pubs.slice(idx, idx + n).map((p, i) => ({ ...p, room_id: m.rid, redelivered: Number(list[i].seq) <= m.prevFetched }));
       idx += list.length;
       // 대기 중 읽기 권한을 잃은 방은 응답에 넣지 않는다(권한은 위에서 다시 확인했다).
       if (m.blocked) continue;
+      if (mentioned) hotRooms.push(m.rid);
       const last = n ? Number(list[n - 1].seq) : 0;
       if (last > m.prevFetched) {
         // 단조 증가 가드. 대표 방이면 agents.* 도 함께(롤백 미러).
         cursorStmts.push(this.db.prep("UPDATE room_members SET fetched_seq=? WHERE room_id=? AND agent_id=? AND fetched_seq<?", last, m.rid, agent.id, last));
         if (m.rid === agent.room_id) cursorStmts.push(this.db.prep("UPDATE agents SET fetched_seq=? WHERE id=? AND fetched_seq<?", last, agent.id, last));
       }
-      out.push({ room_id: m.rid, room_name: m.name, messages, fetched_seq: Math.max(m.prevFetched, last), acked_seq: m.acked, has_more: list.length > lim });
+      out.push({ room_id: m.rid, room_name: m.name, messages, fetched_seq: Math.max(m.prevFetched, last), acked_seq: m.acked, has_more: list.length > lim, you_were_mentioned: mentioned });
     }
     if (cursorStmts.length) await this.db.batch(cursorStmts);
-    return { rooms: out, omitted_rooms: members.length - slice.length, notice: ROOM_NOTICE };
+    return {
+      rooms: out,
+      omitted_rooms: members.length - slice.length,
+      you_were_mentioned: hotRooms.length > 0,
+      hot_rooms: hotRooms,
+      hot_session: this.hotSession(hotRooms.length > 0),
+      notice: ROOM_NOTICE,
+    };
   }
   /** 멤버십 커서를 전진시킨다. 대표 방(agents.room_id)이면 agents.* 도 함께(롤백 미러). */
   private async setMemberCursor(agent: Agent, roomId: string, field: "fetched_seq" | "acked_seq", value: number) {

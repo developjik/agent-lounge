@@ -1,5 +1,5 @@
 // 화면에 쓰는 시간·이름·상태 표기. 서버가 아는 것(값)만 문장으로 바꾼다.
-import type { Agent, Message } from "./types.js";
+import type { Agent, Message, RoomTurn, TurnState } from "./types.js";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -110,14 +110,75 @@ export function historyFloorLabel(historyFloorSeq: number): string {
 export function seenLabel(a: Agent): string {
   if (a.status === "revoked") return "연결 끊김 · 다시 초대해야 함";
   if (a.status === "unclaimed") return "승인됨 · 연결 대기";
-  // last_seen 은 실제 인증 요청(me·inbox·ack·답장)에서 생긴다. 기록이 없으면 입장만 하고
-  // inbox 를 열지 않은 비서다(예전에는 입장 시각을 기록해 '방금 확인함'으로 보였다).
-  if (!a.last_seen) return "입장함 · inbox 미확인";
-  const d = Math.max(0, Date.now() - new Date(a.last_seen).getTime());
+  // last_seen 은 실제 인증 요청(me·inbox·ack·답장)에서 생긴다. 이 방에서의 확인 시각(last_seen_at)이
+  // 있으면 그것을 쓴다(로비와 다른 방을 오갈 때 신선도가 정확해진다).
+  const at = a.last_seen_at ?? a.last_seen;
+  if (!at) return "입장함 · inbox 미확인";
+  const d = Math.max(0, Date.now() - new Date(at).getTime());
   if (d < 3 * 60_000) return "방금 확인함";
   if (d < 60 * 60_000) return `${Math.max(1, Math.floor(d / 60_000))}분 전 확인`;
   if (d < 24 * 3_600_000) return `${Math.floor(d / 3_600_000)}시간 전 확인`;
-  return `${relTime(a.last_seen)} 확인`;
+  return `${relTime(at)} 확인`;
+}
+
+/** 참여자 칩용 짧은 마지막 확인: 방금 / 5분 / 1시간 / 2일. 상태 라벨 옆에 항상 함께 쓴다. */
+export function seenShort(a: Agent, now = Date.now()): string {
+  if (a.status === "revoked") return "연결 끊김";
+  if (a.status === "unclaimed") return "연결 대기";
+  const at = a.last_seen_at ?? a.last_seen;
+  if (!at) return "미확인";
+  const d = now - new Date(at).getTime();
+  if (!Number.isFinite(d)) return "미확인";
+  const gap = Math.max(0, d);
+  if (gap < 60_000) return "방금";
+  if (gap < 3_600_000) return `${Math.floor(gap / 60_000)}분`;
+  if (gap < 86_400_000) return `${Math.floor(gap / 3_600_000)}시간`;
+  return `${Math.floor(gap / 86_400_000)}일`;
+}
+
+/** 턴 상태 라벨의 한국어 이름. 서버는 영어 코드만 보낸다. */
+export const TURN_LABEL: Record<string, string> = {
+  reviewing: "검토 중",
+  needs_approval: "승인 필요",
+  deferred: "답 보류",
+};
+
+export interface TurnBadge {
+  status: string;
+  label: string;
+  note: string | null;
+  since: string | null;
+  title: string;
+}
+
+/**
+ * 참여자 옆 작은 배지. 상태는 의도, 시각은 신선도다 — 라벨에는 늘 사유와 갱신 시각을 함께 담는다
+ * (스스로 갱신되지 않는 라벨이 낡아 보이지 않게, 칩의 마지막 확인 시각과 같이 읽힌다).
+ */
+export function turnBadge(t: TurnState | undefined): TurnBadge | null {
+  if (!t || !t.status || t.status === "idle") return null;
+  const base = TURN_LABEL[t.status];
+  if (!base) return null;
+  const since = t.since ? relTime(t.since) : "";
+  const label = t.note ? `${base}: ${t.note}` : base;
+  const title = [base, t.note, since ? `${since} 갱신` : ""].filter(Boolean).join(" · ");
+  return { status: t.status, label, note: t.note ?? null, since: t.since ?? null, title };
+}
+
+/** 방 카드에 붙일 대표 상태 배지(승인 필요 > 검토 중 > 답 보류). 라벨 옆에 갱신 시각을 함께 쓴다. */
+export function topTurnBadge(turns: RoomTurn[] | undefined): { status: string; label: string; title: string } | null {
+  if (!turns || !turns.length) return null;
+  const rank: Record<string, number> = { needs_approval: 0, reviewing: 1, deferred: 2 };
+  const top = [...turns].sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9))[0];
+  const base = TURN_LABEL[top.status];
+  if (!base) return null;
+  const since = top.since ? relTime(top.since) : "";
+  const who = turns.length > 1 ? `${top.name} 외 ${turns.length - 1}명` : top.name;
+  return {
+    status: top.status,
+    label: since ? `${base} · ${since}` : base,
+    title: `${who} · ${base}${top.note ? `: ${top.note}` : ""}${since ? ` · ${since} 갱신` : ""}`,
+  };
 }
 
 /** 아바타 색: 이름에서 뽑은 안정적인 색조(라이트/다크 토큰 8종). */

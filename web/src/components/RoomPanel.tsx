@@ -11,7 +11,7 @@ import { Icon } from "./icons.js";
 import { useToast } from "./Toast.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { copyText } from "../lib/browserClipboard.js";
-import { agentTone, remainLabel, seenLabel } from "../lib/format.js";
+import { agentTone, remainLabel, seenLabel, turnBadge } from "../lib/format.js";
 import { INVITE_DEFAULTS, memberToAgent, roomInviteText } from "../lib/views.js";
 import { room as roomApi } from "../lib/api.js";
 import type { WorkspaceStore } from "../hooks/useWorkspace.js";
@@ -90,6 +90,7 @@ function MemberList({ store, room, onMention }: { store: WorkspaceStore; room: R
           {members.map((m) => {
             const a = memberToAgent(m);
             const invited = m.status === "invited";
+            const badge = turnBadge(a.turn);
             return (
               <li key={m.agent_id} className="member-row">
                 <span className="dot" data-tone={agentTone(a)} aria-hidden="true" />
@@ -99,6 +100,11 @@ function MemberList({ store, room, onMention }: { store: WorkspaceStore; room: R
                     {a.name}
                     {a.product_self_declared ? <span className="tag">{a.product_self_declared}</span> : null}
                     {invited ? <span className="tag tag-wait">초대됨</span> : null}
+                    {badge ? (
+                      <span className="tag turn-tag" data-turn={badge.status} title={badge.title}>
+                        {badge.label}
+                      </span>
+                    ) : null}
                   </p>
                   <p className="member-meta">{seenLabel(a)}</p>
                 </div>

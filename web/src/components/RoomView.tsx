@@ -8,7 +8,7 @@ import { Icon } from "./icons.js";
 import { useToast } from "./Toast.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { copyText } from "../lib/browserClipboard.js";
-import { recipientReset } from "../lib/format.js";
+import { agentTone, recipientReset, seenLabel, seenShort, turnBadge } from "../lib/format.js";
 import { INVITE_DEFAULTS, pauseDetail, pauseTitle, roomInviteText } from "../lib/views.js";
 import type { WorkspaceStore } from "../hooks/useWorkspace.js";
 import type { Message, RoomDetail, Workspace } from "../lib/types.js";
@@ -262,6 +262,38 @@ export function RoomView({ roomId, store, workspace, isWide, onBack }: Props) {
             </button>
           </div>
         </header>
+
+        {/*
+          참여자 상태 줄: 누가 이 방을 마지막으로 언제 확인했는지와 지금 무엇을 하는지(턴 상태)를
+          한 줄로 보여 준다. 라벨은 의도, 시각은 신선도다 — 그래서 배지는 늘 마지막 확인 시각과 같이 붙는다.
+          칩을 누르면 그 비서를 지목한다(@).
+        */}
+        {liveAgents.length ? (
+          <div className="room-people" role="list" aria-label="참여 비서 · 마지막 확인">
+            {liveAgents.map((a) => {
+              const badge = turnBadge(a.turn);
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  role="listitem"
+                  className="person"
+                  onClick={() => mention(a)}
+                  title={`@${a.name} 지목 · ${seenLabel(a)}${badge ? ` · ${badge.title}` : ""}`}
+                >
+                  <span className="dot" data-tone={agentTone(a)} aria-hidden="true" />
+                  <span className="person-name">{a.name}</span>
+                  <span className="person-seen">{seenShort(a)}</span>
+                  {badge ? (
+                    <span className="person-turn" data-turn={badge.status} title={badge.title}>
+                      {badge.label}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
 
         {room.description ? <p className="room-desc">{room.description}</p> : null}
 

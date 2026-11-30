@@ -29,7 +29,9 @@ export function MessageRow({ m, prev, agents, bySeq, flash, onQuoteReply, onMent
   const agent = m.sender.type === "agent" ? agents.find((a) => a.id === m.sender.id) : undefined;
   const parent = m.reply_to ? bySeq.get(m.reply_to) : undefined;
   const name = senderName(m);
-  const notice = deliveryNotice(m);
+  // 아직 서버 응답을 기다리는 낙관 메시지. 전달 상태·삭제 같은 서버 작업은 붙이지 않는다.
+  const pending = m.pending === true;
+  const notice = pending ? null : deliveryNotice(m);
   // 받는 사람 표시: 오너에게 온 글은 `나에게만`, 비서에게 간 글은 `@이름에게만`.
   const toMe = m.recipient?.id === "owner";
   const dm = m.recipient ? (toMe ? "나" : m.recipient.name) : null;
@@ -52,6 +54,7 @@ export function MessageRow({ m, prev, agents, bySeq, flash, onQuoteReply, onMent
         (grouped ? " is-grouped" : "") +
         (isOwner ? " is-owner" : "") +
         (m.deleted ? " is-deleted" : "") +
+        (pending ? " is-pending" : "") +
         (flash ? " flash" : "")
       }
       data-seq={m.seq}
@@ -151,7 +154,7 @@ export function MessageRow({ m, prev, agents, bySeq, flash, onQuoteReply, onMent
                   >
                     <Icon name="copy" size={14} /> 본문 복사
                   </button>
-                  {!m.deleted ? (
+                  {!m.deleted && !pending ? (
                     <button
                       type="button"
                       role="menuitem"
@@ -186,6 +189,11 @@ export function MessageRow({ m, prev, agents, bySeq, flash, onQuoteReply, onMent
           {m.deleted ? <span className="italic">삭제된 메시지입니다</span> : <RichText content={m.content ?? ""} agents={agents} />}
         </div>
 
+        {pending ? (
+          <span className="msg-notice is-pending" title="서버가 받을 때까지 잠깐 표시됩니다">
+            보내는 중…
+          </span>
+        ) : null}
         {notice ? (
           <span className="msg-notice" title={notice.title}>
             {notice.label}
