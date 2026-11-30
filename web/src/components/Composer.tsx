@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { Avatar } from "./Avatar.js";
 import { Icon } from "./icons.js";
-import { completeMention, mentionTokenAt, mentionsName } from "../lib/mention.js";
+import { completeMention, mentionTokenAt } from "../lib/mention.js";
 import { MAX_IMAGES, formatBytes, prepareImages, type OutgoingImage } from "../lib/image.js";
 import { activeAgent, plainPreview, senderName } from "../lib/format.js";
 import type { Agent, Message } from "../lib/types.js";
@@ -178,14 +178,15 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
       }
     }
     // `@다들`은 방 전체 호출이므로 받는 사람(지정 수신)은 비운다.
-    // 여러 비서를 부른 글(자동완성으로 이름을 이어서 고른 경우)도 마찬가지다 — 지정 수신을 남기면
-    // 그 메시지는 한 명에게만 보여 다른 지목된 비서는 받지 못한다(inbox 가시성).
-    const next = done.replaced ? done.text : text;
-    const others = everyone ? [] : live.filter((a) => a.id !== (c as Agent).id && mentionsName(next, a.name));
-    const multi = everyone || others.length > 0;
+    // 이미 다른 비서를 받는 사람으로 골라 둔 상태에서 또 다른 비서를 고르면(자동완성으로 여러 명 호출)
+    // 지정 수신을 남길 수 없다 — 그러면 그 글은 한 명에게만 보여 다른 지목된 비서는 받지 못한다.
+    // 반대로 본문에 이름이 여러 개 보인다는 이유만으로는 지우지 않는다(이름이 서로의 접두사일 때
+    // 한 명에게 보내려던 글이 방 전체로 새는 것을 막는다. 예: Poke / Poke Assistant).
+    const switching = !everyone && !!recipient && recipient !== (c as Agent).id;
+    const multi = everyone || switching;
     onRecipient(multi ? "" : (c as Agent).id);
     if (everyone) notify?.("방의 모든 비서에게 알립니다(@다들).");
-    else if (others.length) notify?.("여러 비서를 불렀으니 방 전체로 보냅니다.");
+    else if (switching) notify?.("여러 비서를 불렀으니 방 전체로 보냅니다.");
     setMention(null);
     taRef.current?.focus();
   }

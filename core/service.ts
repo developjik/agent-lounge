@@ -1835,19 +1835,6 @@ export class RoomService {
       "UPDATE room_members SET last_seen_at=? WHERE room_id=? AND agent_id=? AND status='active' AND (last_seen_at IS NULL OR last_seen_at<?)",
       now, roomId, agentId, now - SEEN_DEBOUNCE_MS);
   }
-  /** 방별 마지막 살아있는(삭제되지 않은) 메시지 seq. 방 목록의 unread 계산용(방 90개씩 1쿼리). */
-  private async lastAliveSeq(roomIds: string[]): Promise<Map<string, number>> {
-    const out = new Map<string, number>();
-    for (let i = 0; i < roomIds.length; i += 90) {
-      const slice = roomIds.slice(i, i + 90);
-      if (!slice.length) continue;
-      const rows = await this.db.all(
-        `SELECT room_id, MAX(seq) AS last_seq FROM messages
-          WHERE room_id IN (${slice.map(() => "?").join(",")}) AND deleted_at IS NULL GROUP BY room_id`, ...slice);
-      for (const r of rows) out.set(String(r.room_id), Number(r.last_seq ?? 0));
-    }
-    return out;
-  }
   private async membershipsOf(agentId: string) {
     return this.db.all(
       `SELECT m.*, r.name AS room_name, r.kind AS room_kind, r.paused, r.next_seq, r.workspace_id
@@ -1856,17 +1843,24 @@ export class RoomService {
   }
   async agentRooms(agentId: string) {
     const rows = await this.membershipsOf(agentId);
-    // 삭제된 메시지는 inbox 로 내려가지 않고 ack 할 수도 없다. 마지막 seq 로 unread 를 세면
-    // 마지막 글이 삭제된 방이 영원히 "안 읽음 1" 로 남으므로, 마지막 '살아있는' 메시지 seq 로 센다.
-    const lastAlive = await this.lastAliveSeq(rows.map((m) => String(m.room_id)));
     return rows.map(m => ({
       id: m.room_id, name: m.room_name, kind: m.room_kind ?? "room", paused: !!m.paused,
-      unread: Math.max(0, (lastAlive.get(String(m.room_id)) ?? 0) - Math.max(Number(m.acked_seq), Number(m.history_floor))),
+      // unread 는 순번 차이로 센다(메시지 스캔 없음). 삭제된 글은 inbox 로 내려가지 않지만,
+      // 방 목록 숫자 하나 때문에 매 폴링마다 방 전체 기록을 읽는 쪽이 더 비싸다(무료 D1 읽기 한도).
+      unread: Math.max(0, Number(m.next_seq) - 1 - Math.max(Number(m.acked_seq), Number(m.history_floor))),
       you: {
         status: m.status, can_read: !!m.can_read, can_write: !!m.can_write,
         history_floor_seq: m.history_floor, fetched_seq: m.fetched_seq, acked_seq: m.acked_seq,
       },
     }));
+  }
+  /**
+   * 참여 중인 방 수만 빠르게 센다. 방 없는 inbox 가 "단일 방 응답"인지 "방별 묶음"인지 고르는 데만 쓰므로
+   * 방 목록(agentRooms)처럼 방마다 정보를 읽지 않는다 — 폴링마다 도는 경로라 쿼리 1회·행 1개로 끝내야 한다.
+   */
+  async agentRoomCount(agentId: string): Promise<number> {
+    const row = await this.db.one("SELECT count(*) AS c FROM room_members WHERE agent_id=? AND status<>'removed'", agentId);
+    return Number(row?.c ?? 0);
   }
   /** 에이전트가 볼 방 목록 + 워크스페이스 정보. */
   async agentMe(agent: Agent) {

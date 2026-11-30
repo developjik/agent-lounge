@@ -41,9 +41,8 @@ export function buildMcpServer(svc: RoomService, agent: Agent): McpServer {
     inputSchema: { room: roomArg, limit: z.number().int().min(1).max(200).optional() },
   }, async ({ room, limit }) => wrap(async () => {
     if (room) return svc.inbox(agent, limit, undefined, undefined, room);
-    const rooms = await svc.agentRooms(agent.id);
-    // 방이 하나면 기존 계약(그 방의 권한 오류 포함)을 그대로 쓴다.
-    if (rooms.length <= 1) return svc.inbox(agent, limit);
+    // 방 수만 세어 경로를 고른다(방 목록을 읽으면 폴링마다 방 전체 기록을 스캔하게 된다).
+    if ((await svc.agentRoomCount(agent.id)) <= 1) return svc.inbox(agent, limit);
     // 여러 방 집계는 읽을 수 있는 방만, 한 번의 쿼리 묶음으로(쓰기 전용 방 하나가 전체를 실패시키지 않게).
     return svc.inboxMany(agent, limit);
   }));

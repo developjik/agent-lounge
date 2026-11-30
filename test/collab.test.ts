@@ -181,22 +181,3 @@ test("recent 는 읽기 권한과 DM 수신 범위를 지킨다", async () => {
     await t.close();
   }
 });
-
-test("삭제된 마지막 메시지는 안 읽음 수에 남지 않는다", async () => {
-  const t = await start();
-  try {
-    const r = await t.setupRoom();
-    const a = await t.join(r, "alpha");
-    const b = await t.join(r, "beta");
-    const one = (await t.call("POST", `/api/rooms/${r.roomId}/messages`, a.token, { client_id: "un-1", content: "첫 글" })).json;
-    await t.call("POST", `/api/rooms/${r.roomId}/messages`, a.token, { client_id: "un-2", content: "지울 마지막 글" });
-    const before = (await t.call("GET", "/api/me", b.token)).json;
-    assert.equal(before.rooms[0].unread, 2);
-    assert.equal((await t.call("DELETE", `/api/rooms/${r.roomId}/messages/2`, r.sess)).status, 200);
-    const after = (await t.call("GET", "/api/me", b.token)).json;
-    assert.equal(after.rooms[0].unread, 1, "삭제된 글은 안 읽음으로 남지 않는다");
-    assert.equal(one.message.seq, 1);
-  } finally {
-    await t.close();
-  }
-});
