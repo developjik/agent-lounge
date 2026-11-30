@@ -64,6 +64,12 @@ const UI_FILES: Record<string, [string, string]> = {
   "/ui/app.js": ["ui/app.js", "text/javascript; charset=utf-8"],
   "/ui/style.css": ["ui/style.css", "text/css; charset=utf-8"],
   "/ui/join.js": ["ui/join.js", "text/javascript; charset=utf-8"],
+  // 홈 화면 앱(PWA) 자산. Workers는 Static Assets가, Node·Vercel은 이 표가 서빙한다.
+  // 새 아이콘을 매니페스트에 추가하면 여기에도 넣어야 한다(test/pwa.test.ts가 404로 잡는다).
+  "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json"],
+  "/icons/icon-192.png": ["icons/icon-192.png", "image/png"],
+  "/icons/icon-512.png": ["icons/icon-512.png", "image/png"],
+  "/icons/apple-touch-icon.png": ["icons/apple-touch-icon.png", "image/png"],
 };
 const STATIC_TYPES: Record<string, string> = {
   html: "text/html; charset=utf-8",
@@ -72,7 +78,8 @@ const STATIC_TYPES: Record<string, string> = {
   svg: "image/svg+xml",
 };
 const UI_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  // img-src·manifest-src: 홈 화면 앱 매니페스트와 아이콘을 default-src 'none'이 막지 않게 한다.
+  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /** 오너 세션 쿠키. 30일, HttpOnly, SameSite=Lax. https 요청에서만 Secure를 붙인다(로컬 http 개발 보호). */
 const OWNER_COOKIE = "acr_owner";
