@@ -305,7 +305,9 @@ test("v6 마이그레이션: v5 DB에는 웹훅 테이블만 추가되고 기존
     assert.ok(tables.includes("agent_webhooks"), "v5 DB에도 웹훅 테이블이 생긴다");
     assert.equal((db.raw.prepare("SELECT count(*) c FROM agent_webhooks").get() as any).c, 0);
     assert.equal((db.raw.prepare("SELECT content FROM messages WHERE id='msg_keep'").get() as any).content, "그대로 남아야 한다");
-    assert.equal((db.raw.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as any).value, "6");
+    // v7 이 최신이므로 v5 DB 는 한 번에 v7 까지 올라간다(테이블·컬럼 모두 추가만).
+    assert.equal((db.raw.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as any).value, "7");
+    assert.ok((db.raw.prepare("SELECT name FROM pragma_table_info('room_members')").all() as any[]).some((c) => c.name === "turn_status"));
     // 재실행해도 안전(멱등).
     await db.ensureSchema();
     assert.equal((db.raw.prepare("SELECT count(*) c FROM messages").get() as any).c, 1);

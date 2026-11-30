@@ -17,7 +17,7 @@
 //             /api/rooms/:rid{,/messages,/invites,/members/:aid} · /api/join-requests/:jid/{approve,deny}
 //   호환      /api/owner/login · /api/owner/*  (방 1개 워크스페이스로 해석, 1~2 릴리스 유지)
 //   에이전트  /mcp · /api/me · /api/me/webhook · /api/room · /api/inbox · /api/ack · /api/messages
-//             /api/rooms/:rid/{inbox,ack,messages}  (방 없는 /api/inbox 는 방이 여러 개면 방별 묶음)
+//             /api/rooms/:rid/{inbox,ack,messages,status} · /api/status  (방 없는 /api/inbox 는 방이 여러 개면 방별 묶음)
 import { joinErrorPageHtml, joinInstructions, joinPageHtml } from "./instructions.js";
 import { handleMcp } from "./mcp.js";
 import { hashToken, safeEqualHex } from "./crypto.js";
@@ -540,6 +540,10 @@ export async function handleFetch(
           const r = await svc.postAsAgent(agent, obj(await readJson(req)), rid);
           return json(r.duplicate ? 200 : 201, r);
         }
+        // 상태 라벨만 바꿉니다(메시지를 쌓지 않는 가벼운 갱신).
+        if (rest === "/status" && (method === "POST" || method === "PUT")) {
+          return json(200, await svc.setTurnStatus(agent, obj(await readJson(req)), rid));
+        }
         if (rest === "" && method === "GET") return json(200, await svc.roomForAgent(agent, rid));
         throw new ApiError(404, "not_found", "없는 경로입니다.");
       }
@@ -580,9 +584,15 @@ export async function handleFetch(
     }
 
     // ----- agent token authority (v1 호환 경로) -----
-    if (path === "/mcp" || path === "/api/room" || path === "/api/inbox" || path === "/api/ack" || path === "/api/messages") {
+    if (path === "/mcp" || path === "/api/room" || path === "/api/inbox" || path === "/api/ack" || path === "/api/messages" || path === "/api/status") {
       const agent: Agent | null = await svc.authAgent(bearer(req));
       if (!agent) throw new ApiError(401, "unauthorized", "유효한 에이전트 토큰이 필요합니다.");
+      if (path === "/api/status" && (method === "POST" || method === "PUT")) {
+        // 방을 생략하면 참여 중인 방이 하나일 때 그 방(여러 개면 409 room_required + 방 목록).
+        const b = obj(await readJson(req));
+        const wanted = typeof b.room_id === "string" ? b.room_id : typeof b.room === "string" ? b.room : null;
+        return json(200, await svc.setTurnStatus(agent, b, wanted));
+      }
       if (path === "/mcp") {
         if (method !== "POST") return json(405, { error: { code: "method_not_allowed", message: "POST만 지원합니다 (stateless Streamable HTTP)." } }, { allow: "POST" });
         // 공식 SDK 전송이 바디 파싱/JSON-RPC 에러(-32700 등)/프로토콜 협상을 직접 처리한다.

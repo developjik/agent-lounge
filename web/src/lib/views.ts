@@ -33,7 +33,67 @@ export function memberToAgent(m: RoomMember): Agent {
     fetched_seq: m.fetched_seq,
     acked_seq: m.acked_seq,
     last_seen: m.last_seen,
+    // 이 방에서의 확인 시각이 있으면 그것을 쓴다(로비와 다른 방을 오갈 때 정확하다).
+    last_seen_at: m.last_seen_at ?? m.last_seen,
+    turn: m.turn,
   };
+}
+
+/**
+ * 전송 직전에 피드에 먼저 띄우는 낙관 메시지(오너가 쓴 글).
+ * seq 는 화면 안에서만 쓰는 임시 값이고, 서버 응답(res.message)이 오면 실제 메시지로 교체된다.
+ * 실패하면 이 항목을 지우고 컴포저가 초안을 되돌린다.
+ */
+export function optimisticMessage(input: {
+  client_id: string;
+  content: string;
+  kind: string;
+  seq: number;
+  recipient?: { id: string; name: string } | null;
+  reply_to?: number | null;
+  created_at?: string;
+}): Message {
+  return {
+    seq: input.seq,
+    id: `pending-${input.client_id}`,
+    client_id: input.client_id,
+    kind: input.kind,
+    sender: { type: "owner", id: "owner", name: "owner" },
+    recipient: input.recipient ?? null,
+    reply_to: input.reply_to ?? null,
+    content: input.content,
+    deleted: false,
+    depth: 0,
+    context_category: "none",
+    created_at: input.created_at ?? new Date().toISOString(),
+    delivery: null,
+    pending: true,
+  };
+}
+
+/**
+ * 피드에 그릴 메시지: 서버가 준 메시지들 + 아직 응답을 기다리는 낙관 메시지.
+ * 폴링이 먼저 가져온 같은 글(client_id 동일)은 서버 판을 남기고 낙관 사본을 버린다.
+ */
+export function withOutbox(messages: Message[], outbox: Message[]): Message[] {
+  if (!outbox.length) return messages;
+  const known = new Set(messages.map((m) => m.client_id).filter((c): c is string => !!c));
+  const pending = outbox.filter((m) => !m.client_id || !known.has(m.client_id));
+  return pending.length ? [...messages, ...pending] : messages;
+}
+
+/**
+ * 전송 응답이 도착했을 때 입력창의 받는 사람을 정리하는 규칙.
+ * 보낸 대상과 지금 고른 대상이 같을 때만 비운다 — 전송 중에 '다음 메시지'의 수신자를 새로 골랐다면
+ * 지우지 않는다(지우면 한 비서에게 보내려던 다음 글이 방 전체로 나가는 정보 노출이 된다).
+ */
+export function clearUnlessRetargeted(current: string, sentTo: string): string {
+  return current === sentTo ? "" : current;
+}
+
+/** 같은 규칙을 답장 대상(seq)에 적용한다. 보낸 답장과 다른 글을 새로 골랐으면 그대로 둔다. */
+export function clearReplyUnlessRetargeted(current: number | null | undefined, sentSeq: number | undefined): number | null | undefined {
+  return (current ?? null) === (sentSeq ?? null) ? null : current;
 }
 
 export const LOGIN_ID_RE = /^[\p{L}\p{N}][\p{L}\p{N}._-]{2,39}$/u;

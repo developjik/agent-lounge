@@ -8,7 +8,7 @@
 // 단, 내가 보낸 메시지의 전달 배지를 기다리는 동안은 4초 간격을 유지한다.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, joinRequests, room as roomApi, workspace as wsApi } from "../lib/api.js";
-import { awaitingDelivery, countNew, memberToAgent, nextFetchAfter, POLL_STEPS, pollDelay, withoutDeletedAgents } from "../lib/views.js";
+import { awaitingDelivery, countNew, memberToAgent, nextFetchAfter, optimisticMessage, POLL_STEPS, pollDelay, withOutbox, withoutDeletedAgents } from "../lib/views.js";
 import type { Agent, JoinRequest, Message, Overview, PoolAgent, RoomDetail, Workspace } from "../lib/types.js";
 import type { View } from "../lib/route.js";
 
@@ -81,6 +81,9 @@ export function useWorkspace({ workspace, roomId, view, onUnauthorized }: Params
   const [pool, setPool] = useState<PoolAgent[]>([]);
   const [requests, setRequests] = useState<JoinRequest[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
+  // 아직 서버 응답을 기다리는 낙관 메시지. 서버가 준 messages 와 따로 두고 화면에서 합친다
+  // (정렬·커서(lastSeq)에 임시 seq 가 섞이지 않게).
+  const [outbox, setOutbox] = useState<Message[]>([]);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [syncedAt, setSyncedAt] = useState<number | null>(null);
@@ -207,6 +210,7 @@ export function useWorkspace({ workspace, roomId, view, onUnauthorized }: Params
     if (refreshing.current) refreshing.current = null;
     lastSeq.current = 0;
     setMessages([]);
+    setOutbox([]);
     setRoom(null);
     setReady(false);
     if (roomId) void refresh({ full: true });
@@ -273,6 +277,9 @@ export function useWorkspace({ workspace, roomId, view, onUnauthorized }: Params
   }, [refresh]);
 
   const agents = useMemo(() => (room ? room.members.filter((m) => m.status !== "removed").map(memberToAgent) : []), [room]);
+
+  /** 피드 = 서버 메시지 + 아직 응답을 기다리는 낙관 메시지(중복은 client_id 로 걸러 낸다). */
+  const feed = useMemo(() => withOutbox(messages, outbox), [messages, outbox]);
 
   const createRoom = useCallback(
     async (name: string) => {
@@ -354,21 +361,45 @@ export function useWorkspace({ workspace, roomId, view, onUnauthorized }: Params
     [refresh],
   );
 
+  /**
+   * 낙관적 전송: 엔터를 누른 그 순간 피드에 임시 메시지를 띄우고(컴포저는 이미 비워진다),
+   * 서버 응답의 실제 메시지로 교체한다. 예전에는 응답 뒤 pullMessages 를 기다려야 글이 보였다.
+   * 실패하면 임시 메시지를 지우고 예외를 그대로 올린다(호출부가 토스트·초안 복원).
+   */
   const send: WorkspaceStore["send"] = useCallback(
     async (rid, input) => {
+      const client_id = `own-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const body: { client_id: string; content: string; kind?: string; recipient?: string; reply_to?: number } = {
-        client_id: `own-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        client_id,
         content: input.content,
         kind: input.kind ?? "message",
       };
       if (input.recipient) body.recipient = input.recipient;
       if (input.reply_to) body.reply_to = input.reply_to;
-      const res = await roomApi.say(rid, body);
-      if (rid === roomRef.current) await pullMessages(rid, false, gen.current);
-      nudge();
-      return res.message;
+      const recipientAgent = input.recipient && roomRef.current === rid ? room?.members.find((m) => m.agent_id === input.recipient) : undefined;
+      // 임시 seq 는 화면 안에서만 쓴다(정렬 키). outbox 는 항상 messages 뒤에 그려진다.
+      const tempSeq = 1e15 + Math.floor(Math.random() * 1e9);
+      const optimistic = optimisticMessage({
+        client_id,
+        content: input.content,
+        kind: body.kind ?? "message",
+        seq: tempSeq,
+        recipient: recipientAgent ? { id: recipientAgent.agent_id, name: recipientAgent.name } : null,
+        reply_to: input.reply_to ?? null,
+      });
+      setOutbox((prev) => [...prev, optimistic]);
+      try {
+        const res = await roomApi.say(rid, body);
+        setOutbox((prev) => prev.filter((m) => m.client_id !== client_id));
+        if (rid === roomRef.current) setMessages((prev) => mergeMessages(prev, [res.message]));
+        nudge();
+        return res.message;
+      } catch (e) {
+        setOutbox((prev) => prev.filter((m) => m.client_id !== client_id));
+        throw e;
+      }
     },
-    [pullMessages, nudge],
+    [nudge, room],
   );
 
   const deleteMessage = useCallback(
@@ -421,7 +452,7 @@ export function useWorkspace({ workspace, roomId, view, onUnauthorized }: Params
     overview,
     pool,
     requests,
-    messages,
+    messages: feed,
     ready,
     error,
     syncedAt,

@@ -5,7 +5,7 @@ import { RoomView } from "./RoomView.js";
 import { Icon } from "./icons.js";
 import { useToast } from "./Toast.js";
 import { sortRoomCards, roomNeedsAnswer } from "../lib/views.js";
-import { relTime } from "../lib/format.js";
+import { relTime, topTurnBadge } from "../lib/format.js";
 import type { WorkspaceStore } from "../hooks/useWorkspace.js";
 import type { RoomCard, Workspace } from "../lib/types.js";
 
@@ -136,6 +136,8 @@ function RoomList({ store, roomId, isWide, onOpenRoom }: { store: WorkspaceStore
 
 function RoomRow({ room, active, onOpen }: { room: RoomCard; active: boolean; onOpen: () => void }) {
   const who = room.last_sender ? (room.last_sender.type === "owner" ? "나" : room.last_sender.type === "system" ? "시스템" : room.last_sender.name) : "";
+  // 이 방에서 누가 검토 중·승인 대기·답 보류인지 한 줄로(라벨 옆에 갱신 시각까지).
+  const turn = topTurnBadge(room.turns);
   // 서버는 시스템 안내를 미리보기에서 빼고 보낸다. 혹시 섞여 들어온 경우에도 긴 안내문 대신 짧게 표시한다.
   const preview = room.last_sender?.type === "system"
     ? "시스템 안내"
@@ -146,6 +148,11 @@ function RoomRow({ room, active, onOpen }: { room: RoomCard; active: boolean; on
     <button type="button" className="rl-row" aria-current={active ? "page" : undefined} onClick={onOpen}>
       <span className="rl-head">
         <span className="rl-name">{room.name}</span>
+        {turn ? (
+          <span className="rl-turn" data-turn={turn.status} title={turn.title}>
+            {turn.label}
+          </span>
+        ) : null}
         <span className="rl-meta">{room.last_message_at ? relTime(room.last_message_at) : ""}</span>
       </span>
       <span className="rl-preview">{preview}</span>
