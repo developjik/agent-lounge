@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { Avatar } from "./Avatar.js";
 import { Icon } from "./icons.js";
-import { completeMention, mentionTokenAt } from "../lib/mention.js";
+import { completeMention, mentionTokenAt, mentionedAgents } from "../lib/mention.js";
 import { MAX_IMAGES, formatBytes, prepareImages, type OutgoingImage } from "../lib/image.js";
 import { activeAgent, plainPreview, senderName } from "../lib/format.js";
 import type { Agent, Message } from "../lib/types.js";
@@ -177,16 +177,16 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
         setText(done.text);
       }
     }
-    // `@다들`은 방 전체 호출이므로 받는 사람(지정 수신)은 비운다.
-    // 이미 다른 비서를 받는 사람으로 골라 둔 상태에서 또 다른 비서를 고르면(자동완성으로 여러 명 호출)
-    // 지정 수신을 남길 수 없다 — 그러면 그 글은 한 명에게만 보여 다른 지목된 비서는 받지 못한다.
-    // 반대로 본문에 이름이 여러 개 보인다는 이유만으로는 지우지 않는다(이름이 서로의 접두사일 때
-    // 한 명에게 보내려던 글이 방 전체로 새는 것을 막는다. 예: Poke / Poke Assistant).
-    const switching = !everyone && !!recipient && recipient !== (c as Agent).id;
-    const multi = everyone || switching;
+    // 받는 사람(지정 수신 = 그 비서에게만)은 **본문이 실제로 몇 명을 불렀는지**로 정한다.
+    // 이름이 서로의 접두사여도(예: Poke / Poke Assistant) 그 자리에서 가장 긴 이름만 세므로,
+    // 한 명에게 보내려던 글이 방 전체로 새거나(공개 확대) 여러 명을 부른 글이 한 명에게만 가는
+    // (지목 누락) 양쪽을 피한다.
+    const next = done.replaced ? done.text : text;
+    const called = everyone ? [] : mentionedAgents(next, live).filter((id) => id !== (c as Agent).id);
+    const multi = everyone || called.length > 0;
     onRecipient(multi ? "" : (c as Agent).id);
     if (everyone) notify?.("방의 모든 비서에게 알립니다(@다들).");
-    else if (switching) notify?.("여러 비서를 불렀으니 방 전체로 보냅니다.");
+    else if (called.length) notify?.("여러 비서를 불렀으니 방 전체로 보냅니다.");
     setMention(null);
     taRef.current?.focus();
   }

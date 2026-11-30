@@ -71,10 +71,8 @@ test("그림 첨부 버튼·미리보기·붙여넣기가 있고, 고른 즉시 
 });
 
 test("자동완성으로 여러 비서를 부르면 지정 수신(한 명에게만)을 비운다", () => {
-  assert.match(composer, /const switching = !everyone && !!recipient && recipient !== \(c as Agent\)\.id/, "이미 고른 수신자와 다른 비서를 고를 때만 방 전체로");
+  assert.match(composer, /const called = everyone \? \[\] : mentionedAgents\(next, live\)\.filter/, "본문이 실제로 부른 비서로 판단한다");
   assert.match(composer, /onRecipient\(multi \? "" : \(c as Agent\)\.id\)/);
   assert.match(composer, /여러 비서를 불렀으니 방 전체로 보냅니다/);
   assert.match(composer, /prepareImages\(files, images\.length, images\.reduce/, "이미 붙인 그림 크기까지 합계에 넣는다");
-  // 이름 접두사만 보고 방 전체로 바꾸면 'Poke'/'Poke Assistant' 같은 이름에서 DM 이 새어 나간다.
-  assert.equal(/mentionsName/.test(composer), false, "본문 이름만으로 지정 수신을 지우지 않는다");
 });

@@ -66,3 +66,37 @@ export function mentionsName(content: string, name: string): boolean {
   if (!name.trim()) return false;
   return mentionPattern(name, MENTION_TAIL).test(content) || mentionPattern(name, SENTENCE_TAIL).test(content);
 }
+
+/**
+ * 본문에서 실제로 `@이름` 으로 불린 비서들의 id. 이름이 서로의 접두사일 때(`Poke`, `Poke Assistant`)
+ * 그 자리에서 **가장 긴 이름**을 고르므로, `@Poke Assistant` 를 Poke 지목으로 잘못 세지 않는다.
+ * (서버의 hot_session 은 "나를 불렀나"만 보므로 접두사 겹침이 무해하지만, 화면의 DM/방 전체 판단에는
+ * 정확한 지목 목록이 필요하다 — 아니면 한 명에게 보내려던 글이 방 전체로 새거나 반대가 된다.)
+ */
+export function mentionedAgents(content: string, agents: Array<{ id: string; name: string }>): string[] {
+  const names = agents
+    .filter((a) => a.name.trim())
+    .map((a) => ({ id: a.id, name: a.name.trim() }))
+    .sort((a, b) => b.name.length - a.name.length);
+  const lower = content.toLowerCase();
+  const found = new Set<string>();
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] !== "@") continue;
+    // 이메일(a@b)·식별자 안의 @는 지목이 아니다: 앞 글자가 이름 문자면 건너뛴다.
+    const before = i > 0 ? content[i - 1] : "";
+    if (before && /[\p{L}\p{N}_.-]/u.test(before)) continue;
+    for (const agent of names) {
+      const needle = `@${agent.name.toLowerCase()}`;
+      if (!lower.startsWith(needle, i)) continue;
+      const after = content[i + needle.length] ?? "";
+      const boundary = (ch: string) => !ch || !/[\p{L}\p{N}_.-]/u.test(ch);
+      // 이름 뒤에 글자가 이어지면(@Poke Assistant 를 Poke 로) 지목이 아니다.
+      // 문장 끝 문장부호(@Poke.)는 그 뒤가 이름 문자일 때만(@Poke.dev) 지목이 아니다.
+      if (!boundary(after) && !(/[.,!?;:…]/.test(after) && boundary(content[i + needle.length + 1] ?? ""))) continue;
+      found.add(agent.id);
+      i += needle.length - 1;
+      break;
+    }
+  }
+  return [...found];
+}
