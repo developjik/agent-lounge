@@ -32,6 +32,7 @@ export function AgentsView({ store, workspace, onOpenRoom }: Props) {
   const notify = useToast();
   const confirm = useConfirm();
   const [busyInvite, setBusyInvite] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [fallback, setFallback] = useState<{ link: string; text: string } | null>(null);
   const rooms = store.overview?.rooms ?? [];
   const lobbyId = workspace.lobby_room_id ?? null;
@@ -74,9 +75,30 @@ export function AgentsView({ store, workspace, onOpenRoom }: Props) {
     if (!ok) return;
     try {
       await store.revokeAgent(a.id);
-      notify(`${a.name} 연결을 끊었습니다.`);
+      notify(`${a.name} 연결을 끊었습니다. 목록에서 지우려면 '연결 끊긴 비서'의 삭제를 누르세요.`);
     } catch (e) {
       notify(e instanceof Error ? e.message : "연결을 끊지 못했습니다.");
+    }
+  };
+
+  /** 연결 끊긴 비서를 목록에서 완전히 지운다(지난 대화는 방에 남는다). */
+  const remove = async (a: PoolAgent) => {
+    if (deletingId) return;
+    const ok = await confirm({
+      title: `${a.name} 비서를 삭제할까요?`,
+      text: "비서 목록에서 완전히 지웁니다. 방에 남긴 지난 대화는 이름 그대로 남고, 삭제한 비서는 되돌릴 수 없습니다.",
+      ok: "삭제",
+      danger: true,
+    });
+    if (!ok) return;
+    setDeletingId(a.id);
+    try {
+      await store.deleteAgent(a.id);
+      notify(`${a.name} 비서를 삭제했습니다.`);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "삭제하지 못했습니다.");
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -143,6 +165,7 @@ export function AgentsView({ store, workspace, onOpenRoom }: Props) {
         {revoked.length ? (
           <details className="revoked-box mt-3">
             <summary>연결 끊긴 비서 {revoked.length}명</summary>
+            <p className="revoked-hint">삭제하면 이 목록에서 사라집니다. 방에 남긴 지난 대화는 그대로 남습니다.</p>
             <ul>
               {revoked.map((a) => (
                 <li key={a.id}>
@@ -152,6 +175,14 @@ export function AgentsView({ store, workspace, onOpenRoom }: Props) {
                     <span className="font-semibold">{a.name}</span>
                     <span className="text-[11px] text-faint"> · {fmtFull(a.created_at)} 등록 · 연결 끊김</span>
                   </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => void remove(a)}
+                    disabled={deletingId === a.id}
+                  >
+                    {deletingId === a.id ? "삭제 중…" : "삭제"}
+                  </button>
                 </li>
               ))}
             </ul>

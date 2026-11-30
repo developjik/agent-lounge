@@ -274,3 +274,13 @@ export function agentsSummary(agents: AgentSummary[]): string {
   const waiting = agents.filter((a) => a.status === "unclaimed").length;
   return [live ? `비서 ${live}명` : "비서 없음", waiting ? `연결 대기 ${waiting}명` : ""].filter(Boolean).join(" · ");
 }
+
+/**
+ * 목록 응답에서 "이 세션에서 이미 삭제한" 비서를 걸러 낸다.
+ * 삭제 직전에 시작된 조회가 늦게 돌아와도 지운 행이 다시 나타나지 않게 한다
+ * (비서 ID 는 다시 쓰지 않으므로 세션 동안 기억해 둬도 안전하다).
+ */
+export function withoutDeletedAgents<T extends { id: string }>(agents: T[], deletedIds: ReadonlySet<string>): T[] {
+  if (!deletedIds.size) return agents;
+  return agents.filter((a) => !deletedIds.has(String(a.id)));
+}

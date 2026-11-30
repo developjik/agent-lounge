@@ -105,6 +105,9 @@ export const workspace = {
     request<{ agent_id: string; rooms: string[] }>("POST", `/api/workspaces/${encodeURIComponent(wid)}/agents/${encodeURIComponent(agentId)}/rooms`, { body }),
   revokeAgent: (wid: string, agentId: string) =>
     request<{ revoked: boolean }>("POST", `/api/workspaces/${encodeURIComponent(wid)}/agents/${encodeURIComponent(agentId)}/revoke`, { body: {} }),
+  /** 연결 끊긴 비서를 목록에서 완전히 지운다(지난 대화는 서버에 남는다). */
+  deleteAgent: (wid: string, agentId: string) =>
+    request<{ deleted: boolean }>("DELETE", `/api/workspaces/${encodeURIComponent(wid)}/agents/${encodeURIComponent(agentId)}`),
   createPoolInvite: (wid: string, ttl_hours?: number, max_uses?: number) =>
     request<T.CreatedInvite>("POST", `/api/workspaces/${encodeURIComponent(wid)}/invites`, { body: { ttl_hours, max_uses } }),
   joinRequests: (wid: string, status = "pending", signal?: AbortSignal) =>

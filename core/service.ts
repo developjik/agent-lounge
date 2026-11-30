@@ -112,6 +112,8 @@ const PII_PATTERNS: RegExp[] = [
 ];
 
 const MSG_COLS = "room_id,seq,id,client_id,sender_type,sender_id,sender_name,kind,recipient_id,reply_to_seq,content,content_hash,context_category,depth,created_at";
+/** 받는 비서의 신원 행이 사라졌을 때(오너가 삭제) DM 수신자 자리에 보이는 이름. */
+const DELETED_AGENT_NAME = "삭제된 비서";
 const PREVIEW_MAX = 120;
 
 export class RoomService {
@@ -921,6 +923,30 @@ export class RoomService {
     await this.audit(String(ws.lobby_room_id ?? ""), `owner:${scope.ownerId ?? "legacy"}`, "agent.revoke", agentId);
     return { revoked: true, agent_id: agentId };
   }
+  /**
+   * 워크스페이스 단위 삭제: 연결 끊긴(revoked) 비서의 신원 행을 지워 목록에서 완전히 없앤다.
+   * 지난 대화는 messages 의 sender_name/sender_id 스냅샷으로 남아 깨지지 않는다(표시 이름 호환).
+   * 참조 테이블(room_members·agent_webhooks)은 FK CASCADE 와 같은 순서로 명시적으로 지운다
+   * (D1 외의 드라이버·레거시 DB 에서도 남는 행이 없도록).
+   */
+  async deleteWorkspaceAgent(scope: OwnerScope, workspaceId: string, agentId: string) {
+    const ws = await this.assertOwnerWorkspace(scope, workspaceId);
+    return this.deleteRevokedAgent(String(ws.id), String(ws.lobby_room_id ?? ""), `owner:${scope.ownerId ?? "legacy"}`, agentId);
+  }
+  private async deleteRevokedAgent(workspaceId: string, auditRoomId: string, actor: string, agentId: string) {
+    const agent = await this.db.one("SELECT id, name, status FROM agents WHERE id=? AND workspace_id=?", agentId, workspaceId);
+    if (!agent) throw err(404, "agent_not_found", "이 워크스페이스의 비서를 찾을 수 없습니다.");
+    // 활성 비서의 실수 삭제를 막는다: 연결을 끊어 토큰을 무효화한 뒤에만 지울 수 있다.
+    if (agent.status !== "revoked") throw err(409, "agent_not_revoked", "연결을 먼저 끊어야 삭제할 수 있습니다.");
+    const [hooks, members, gone] = await this.db.batch([
+      this.db.prep("DELETE FROM agent_webhooks WHERE agent_id=?", agentId),
+      this.db.prep("DELETE FROM room_members WHERE agent_id=?", agentId),
+      this.db.prep("DELETE FROM agents WHERE id=? AND workspace_id=? AND status='revoked'", agentId, workspaceId),
+    ]);
+    if (!batchChanges(gone)) throw err(404, "agent_not_found", "삭제할 연결 끊긴 비서를 찾을 수 없습니다.");
+    await this.audit(auditRoomId, actor, "agent.delete", `${agentId} name=${String(agent.name)} hooks=${batchChanges(hooks)} members=${batchChanges(members)}`);
+    return { deleted: true, agent_id: agentId };
+  }
 
   // ---------- 활동(방을 가로지르는 인박스) ----------
   /**
@@ -1703,6 +1729,15 @@ export class RoomService {
     await this.db.run("UPDATE room_members SET status='removed', removed_at=? WHERE agent_id=? AND status<>'removed'", this.clock.now(), agentId);
     await this.audit(roomId, "owner", "agent.revoke", agentId);
   }
+  async deleteAgent(scope: OwnerScope, roomId: string, agentId: string) {
+    // v1 경로(/api/owner/agents/:id)도 v2 와 같은 규칙(연결 끊긴 비서만)과 같은 권한 범위로 삭제한다.
+    // 방 전용(레거시) 세션은 여러 방이 있거나 다른 방인 워크스페이스의 비서를 영구 삭제할 수 없다.
+    const room = await this.room(roomId);
+    const workspaceId = String(room.workspace_id ?? "");
+    await this.assertOwnerWorkspace(scope, workspaceId);
+    await this.assertOwnerRoom(scope, roomId);
+    return this.deleteRevokedAgent(workspaceId, roomId, `owner:${scope.ownerId ?? "legacy"}`, agentId);
+  }
   /**
    * 에이전트용 방 정보. 방을 지정하지 않으면 "구성원이 하나뿐인 방"으로 해석한다(구 클라이언트 호환).
    * 참여자 목록은 그 방의 활성 구성원이다.
@@ -1727,10 +1762,16 @@ export class RoomService {
 
   // ---------- messages ----------
   private publicOf(m: Row, rec?: Row, replied?: boolean): PublicMessage {
+    const recipient =
+      m.recipient_id === "owner" ? { id: "owner", name: "owner" }
+        // 받는 비서를 지웠으면(삭제) 그 글은 여전히 '그 비서에게만' 보낸 DM 이다.
+        // 이름 스냅샷은 messages 에 없으므로 중립 라벨로 표시해 전체 공개 글과 구분한다.
+        : m.recipient_id ? { id: String(m.recipient_id), name: rec ? String(rec.name) : DELETED_AGENT_NAME }
+          : null;
     return {
       seq: m.seq, id: m.id, client_id: m.client_id ?? null, kind: m.kind,
       sender: { type: m.sender_type, id: m.sender_id, name: m.sender_name },
-      recipient: m.recipient_id === "owner" ? { id: "owner", name: "owner" } : rec ? { id: rec.id, name: rec.name } : null,
+      recipient,
       reply_to: m.reply_to_seq ?? null,
       content: m.deleted_at ? null : m.content, deleted: !!m.deleted_at,
       depth: Number(m.depth ?? 0),

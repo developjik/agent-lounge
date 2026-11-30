@@ -471,6 +471,7 @@ export async function handleFetch(
       if ((m = /^\/api\/owner\/join-requests\/([^/]+)\/deny$/.exec(path)) && method === "POST") { await svc.denyJoin(room, m[1]); return json(200, { denied: true }); }
       if (path === "/api/owner/agents" && method === "GET") return json(200, { agents: await svc.listAgents(room) });
       if ((m = /^\/api\/owner\/agents\/([^/]+)\/revoke$/.exec(path)) && method === "POST") { await svc.revokeAgent(room, m[1]); return json(200, { revoked: true }); }
+      if ((m = /^\/api\/owner\/agents\/([^/]+)$/.exec(path)) && method === "DELETE") return json(200, await svc.deleteAgent(auth.scope, room, m[1]));
       if (path === "/api/owner/messages" && method === "GET") return json(200, await svc.ownerMessages(room, Number(url.searchParams.get("after") ?? 0), url.searchParams.get("limit") ?? undefined, auth.scope));
       if (path === "/api/owner/messages" && method === "POST") { const r = await svc.postAsOwner(room, obj(await readJson(req))); return json(r.duplicate ? 200 : 201, r); }
       if ((m = /^\/api\/owner\/messages\/(\d+)$/.exec(path)) && method === "DELETE") { await svc.deleteMessage(room, Number(m[1])); return json(200, { deleted: true }); }
@@ -512,6 +513,7 @@ export async function handleFetch(
       if (rest === "/agents" && method === "GET") return json(200, { agents: await svc.workspaceAgents(auth.scope, wid) });
       if ((m = /^\/agents\/([^/]+)\/rooms$/.exec(rest)) && method === "POST") return json(200, await svc.placeAgent(auth.scope, wid, m[1], obj(await readJson(req))));
       if ((m = /^\/agents\/([^/]+)\/revoke$/.exec(rest)) && method === "POST") return json(200, await svc.revokeWorkspaceAgent(auth.scope, wid, m[1]));
+      if ((m = /^\/agents\/([^/]+)$/.exec(rest)) && method === "DELETE") return json(200, await svc.deleteWorkspaceAgent(auth.scope, wid, m[1]));
       if (rest === "/invites" && method === "POST") return json(201, await svc.createPoolInvite(auth.scope, wid, obj(await readJson(req))));
       if (rest === "/join-requests" && method === "GET") return json(200, { requests: await svc.workspaceJoinRequests(auth.scope, wid, url.searchParams.get("status") ?? undefined) });
       if (rest === "/activity" && method === "GET") return json(200, await svc.workspaceActivity(auth.scope, wid, url.searchParams.get("limit") ?? undefined));
