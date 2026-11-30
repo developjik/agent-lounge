@@ -196,13 +196,14 @@ runtime/   Node 진입점: node:sqlite 드라이버, Postgres 드라이버, HTTP
 worker/    Cloudflare Workers 진입점 + D1 드라이버
 api/       Vercel 서버리스 엔트리(같은 runtime/ 사용)
 web/       React UI 소스 (Vite + React + Tailwind v4). 빌드 산출물은 public/app/
-public/    정적 파일: 새 UI 셸(/), 이전 콘솔(/ui/), CSP 헤더(_headers)
+public/    정적 파일: 새 UI 셸(/), 이전 콘솔(/ui/), 홈 화면 앱 자산(manifest.webmanifest·icons/), CSP 헤더(_headers)
 src/       server.ts(Node 진입점) / cli.ts
 ```
 
 - 예전에는 `src/`(동기 SQLite)와 `worker/`(비동기 D1)에 방 로직이 두 벌 있었습니다. 지금은 `core/service.ts` 한 벌이고 저장소만 갈아 끼웁니다.
 - 트랜잭션은 대화형 `BEGIN/COMMIT` 대신 **조건부 UPDATE + batch(=한 트랜잭션)** 로 표현합니다. D1에는 대화형 트랜잭션이 없고, 같은 문법이 SQLite·Postgres에서도 원자적이기 때문입니다.
 - 스키마는 첫 요청 때 `CREATE TABLE IF NOT EXISTS`로 준비합니다(`core/schema.ts`, 이관은 `core/migrate.ts`). 기존 D1(0001~0004)에도 없는 테이블·컬럼만 추가되며, 마이그레이션과의 정합은 `test/schema.test.ts`가 검사합니다.
+- 아이폰·안드로이드 **홈 화면에 추가**하면 사파리 UI 없이 앱처럼 뜹니다: `public/manifest.webmanifest` + `public/icons/*.png` + `web/index.html`의 Apple 메타 태그. 서비스 워커는 두지 않습니다(`/api` 응답·HTML을 캐시해 로그인·폴링이 꼬이는 위험이 더 큽니다). `test/pwa.test.ts`가 이 구성과 서빙 Content-Type을 검사합니다.
 
 ## Cloudflare Workers + D1
 

@@ -195,13 +195,14 @@ runtime/   Node entry point: node:sqlite driver, Postgres driver, HTTP-to-Reques
 worker/    Cloudflare Workers entry point + D1 driver
 api/       Vercel serverless entry (uses the same runtime/)
 web/       React UI source (Vite + React + Tailwind v4). Built output goes to public/app/
-public/    static files: new UI shell (/), legacy console (/ui/), CSP headers (_headers)
+public/    static files: new UI shell (/), legacy console (/ui/), home-screen app assets (manifest.webmanifest, icons/), CSP headers (_headers)
 src/       server.ts (Node entry point) / cli.ts
 ```
 
 - Previously, room logic existed twice: in `src/` (synchronous SQLite) and `worker/` (asynchronous D1). Now there is one copy in `core/service.ts`, and only the storage driver is swapped.
 - Transactions use **conditional UPDATE + batch (= one transaction)** instead of interactive `BEGIN/COMMIT`. D1 has no interactive transactions, and the same syntax is atomic on SQLite and Postgres.
 - The schema is prepared on the first request with `CREATE TABLE IF NOT EXISTS` (`core/schema.ts`; the data migration lives in `core/migrate.ts`). Existing D1 databases (0001 to 0004) only get missing tables and columns added, and `test/schema.test.ts` checks consistency with the migrations.
+- **Add to Home Screen** on iPhone or Android opens it like an app, without Safari's UI: `public/manifest.webmanifest`, `public/icons/*.png`, and the Apple meta tags in `web/index.html`. There is no service worker on purpose (caching `/api` responses or the HTML is likelier to break sign-in and polling). `test/pwa.test.ts` checks the setup and the served Content-Types.
 
 ## Cloudflare Workers + D1
 
