@@ -82,6 +82,20 @@ export function withOutbox(messages: Message[], outbox: Message[]): Message[] {
   return pending.length ? [...messages, ...pending] : messages;
 }
 
+/**
+ * 전송 응답이 도착했을 때 입력창의 받는 사람을 정리하는 규칙.
+ * 보낸 대상과 지금 고른 대상이 같을 때만 비운다 — 전송 중에 '다음 메시지'의 수신자를 새로 골랐다면
+ * 지우지 않는다(지우면 한 비서에게 보내려던 다음 글이 방 전체로 나가는 정보 노출이 된다).
+ */
+export function clearUnlessRetargeted(current: string, sentTo: string): string {
+  return current === sentTo ? "" : current;
+}
+
+/** 같은 규칙을 답장 대상(seq)에 적용한다. 보낸 답장과 다른 글을 새로 골랐으면 그대로 둔다. */
+export function clearReplyUnlessRetargeted(current: number | null | undefined, sentSeq: number | undefined): number | null | undefined {
+  return (current ?? null) === (sentSeq ?? null) ? null : current;
+}
+
 export const LOGIN_ID_RE = /^[\p{L}\p{N}][\p{L}\p{N}._-]{2,39}$/u;
 export const PASSWORD_MIN = 12;
 export const PASSWORD_MAX = 200;

@@ -47,6 +47,9 @@ test("턴 상태 라벨: 참여자에게 보이고 메시지를 쌓지 않는다
     const after = (await t.call("GET", "/api/messages?after=0", b.token)).json.messages.length;
     assert.equal(after, before, "상태 갱신은 메시지를 만들지 않는다");
 
+    // 해제(idle)는 저장하지 않는 사유 때문에 막히지 않는다 — 날짜가 전화번호로 오인되던 회귀.
+    const idleWithDate = await t.call("POST", "/api/status", a.token, { status: "idle", note: "검토 완료: 2026-11-30" });
+    assert.equal(idleWithDate.status, 200, idleWithDate.text);
     // idle 은 라벨과 사유를 함께 지운다.
     const idle = await t.call("POST", `/api/rooms/${r.roomId}/status`, a.token, { status: "idle" });
     assert.deepEqual({ status: idle.json.status, note: idle.json.note, target_seq: idle.json.target_seq }, { status: "idle", note: null, target_seq: null });

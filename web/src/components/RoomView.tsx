@@ -9,7 +9,7 @@ import { useToast } from "./Toast.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { copyText } from "../lib/browserClipboard.js";
 import { agentTone, recipientReset, seenLabel, seenShort, turnBadge } from "../lib/format.js";
-import { INVITE_DEFAULTS, pauseDetail, pauseTitle, roomInviteText } from "../lib/views.js";
+import { clearReplyUnlessRetargeted, clearUnlessRetargeted, INVITE_DEFAULTS, pauseDetail, pauseTitle, roomInviteText } from "../lib/views.js";
 import type { WorkspaceStore } from "../hooks/useWorkspace.js";
 import type { Message, RoomDetail, Workspace } from "../lib/types.js";
 
@@ -138,9 +138,12 @@ export function RoomView({ roomId, store, workspace, isWide, onBack }: Props) {
       });
       // 전송이 끝난 뒤 정리하되, 그 사이 사용자가 '다음 메시지'의 수신자·답장을 새로 골랐다면
       // 지우지 않는다 — 지우면 한 비서에게 보내려던 다음 글이 방 전체로 나간다.
-      setRecipient((cur) => (cur === sentTo ? "" : cur));
+      setRecipient((cur) => clearUnlessRetargeted(cur, sentTo));
       setRecipientNotice(null);
-      setReplyTo((cur) => (cur && cur.seq === sentReply ? null : cur));
+      setReplyTo((cur) => {
+        const keep = clearReplyUnlessRetargeted(cur?.seq, sentReply);
+        return keep === (cur?.seq ?? null) ? cur : null;
+      });
     } catch (e) {
       notify(e instanceof Error ? e.message : "보내지 못했습니다.");
       throw e;

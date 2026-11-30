@@ -1553,8 +1553,7 @@ export class RoomService {
     }
     // 줄바꿈·연속 공백은 접어 한 줄로 남긴다(배지에 그대로 쓰인다).
     const note = typeof input.note === "string" ? input.note.replace(/\s+/g, " ").trim().slice(0, TURN_NOTE_MAX) : "";
-    // 사유도 채팅과 같은 비밀·개인정보 필터를 지난다: 방 참여자에게 그대로 보이는 문구이기 때문이다.
-    if (note) this.contentCheck(room, note, "none");
+
     let targetSeq: number | null = null;
     if (input.target_seq !== undefined && input.target_seq !== null) {
       if (typeof input.target_seq !== "number" || !Number.isInteger(input.target_seq) || input.target_seq < 0) {
@@ -1566,6 +1565,10 @@ export class RoomService {
     const now = this.clock.now();
     // idle 은 라벨을 지우는 것이다 — 사유·대상도 함께 비운다.
     const idle = status === "idle";
+    // 사유는 채팅과 같은 비밀·개인정보 필터를 지난다(방 참여자에게 그대로 보이는 문구).
+    // 저장하지 않는 idle 의 사유는 검사하지 않는다 — 날짜(2026-11-30)가 전화번호로 오인되어
+    // '해제'가 거부되면 낡은 배지가 그대로 남기 때문이다.
+    if (note && !idle) this.contentCheck(room, note, "none");
     await this.db.run(
       "UPDATE room_members SET turn_status=?, turn_note=?, turn_seq=?, turn_at=? WHERE room_id=? AND agent_id=?",
       status, idle ? null : (note || null), idle ? null : targetSeq, now, String(room.id), agent.id);

@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { turnBadge, topTurnBadge, seenShort } from "../web/src/lib/format.js";
-import { optimisticMessage, withOutbox } from "../web/src/lib/views.js";
+import { clearReplyUnlessRetargeted, clearUnlessRetargeted, optimisticMessage, withOutbox } from "../web/src/lib/views.js";
 import type { Agent, Message } from "../web/src/lib/types.js";
 
 const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -111,11 +111,19 @@ test("방 화면: 참여자 칩은 마지막 확인과 상태 배지를 같은 �
 });
 
 test("전송 완료가 그 사이 고른 다음 메시지의 수신자·답장을 지우지 않는다", () => {
+  // 보낸 대상과 같은 값일 때만 비운다.
+  assert.equal(clearUnlessRetargeted("", ""), "");
+  assert.equal(clearUnlessRetargeted("agt_b", "agt_b"), "");
+  // 전송 중에 다음 메시지의 수신자를 골랐다 → 응답이 와도 유지된다(DM 이 방 전체로 새지 않게).
+  assert.equal(clearUnlessRetargeted("agt_b", ""), "agt_b");
+  assert.equal(clearReplyUnlessRetargeted(5, 5), null, "같은 글에 대한 답장은 정리된다");
+  assert.equal(clearReplyUnlessRetargeted(9, 5), 9, "전송 중 새로 고른 답장 대상은 남는다");
+  assert.equal(clearReplyUnlessRetargeted(null, 5), null);
+
   const view = src("../../web/src/components/RoomView.tsx");
   const send = view.slice(view.indexOf("const send = async (input: SendInput)"), view.indexOf("/** 원클릭 초대"));
-  assert.match(send, /const sentTo = input\.recipient \|\| ""/);
-  assert.match(send, /setRecipient\(\(cur\) => \(cur === sentTo \? "" : cur\)\)/, "수신자가 그대로일 때만 비운다");
-  assert.match(send, /setReplyTo\(\(cur\) => \(cur && cur\.seq === sentReply \? null : cur\)\)/);
+  assert.match(send, /clearUnlessRetargeted\(cur, sentTo\)/);
+  assert.match(send, /clearReplyUnlessRetargeted\(cur\?\.seq, sentReply\)/);
   assert.equal(/^\s*setRecipient\(""\);$/m.test(send), false, "응답 뒤 무조건 비우지 않는다(DM 이 방 전체로 새는 회귀)");
 });
 
