@@ -74,29 +74,36 @@ export function mentionsName(content: string, name: string): boolean {
  * 정확한 지목 목록이 필요하다 — 아니면 한 명에게 보내려던 글이 방 전체로 새거나 반대가 된다.)
  */
 export function mentionedAgents(content: string, agents: Array<{ id: string; name: string }>): string[] {
-  const names = agents
-    .filter((a) => a.name.trim())
-    .map((a) => ({ id: a.id, name: a.name.trim() }))
-    .sort((a, b) => b.name.length - a.name.length);
-  const lower = content.toLowerCase();
-  const found = new Set<string>();
-  for (let i = 0; i < content.length; i++) {
-    if (content[i] !== "@") continue;
-    // 이메일(a@b)·식별자 안의 @는 지목이 아니다: 앞 글자가 이름 문자면 건너뛴다.
-    const before = i > 0 ? content[i - 1] : "";
-    if (before && /[\p{L}\p{N}_.-]/u.test(before)) continue;
-    for (const agent of names) {
-      const needle = `@${agent.name.toLowerCase()}`;
-      if (!lower.startsWith(needle, i)) continue;
-      const after = content[i + needle.length] ?? "";
-      const boundary = (ch: string) => !ch || !/[\p{L}\p{N}_.-]/u.test(ch);
-      // 이름 뒤에 글자가 이어지면(@Poke Assistant 를 Poke 로) 지목이 아니다.
-      // 문장 끝 문장부호(@Poke.)는 그 뒤가 이름 문자일 때만(@Poke.dev) 지목이 아니다.
-      if (!boundary(after) && !(/[.,!?;:…]/.test(after) && boundary(content[i + needle.length + 1] ?? ""))) continue;
-      found.add(agent.id);
-      i += needle.length - 1;
-      break;
+  const boundary = (ch: string) => !ch || !/[\p{L}\p{N}_.-]/u.test(ch);
+  type Cand = { start: number; end: number; id: string };
+  const cands: Cand[] = [];
+  for (const agent of agents) {
+    const name = agent.name.trim();
+    if (!name) continue;
+    // toLowerCase() 로 문자열을 통째로 바꾸면 `İ` 처럼 길이가 달라지는 글자에서 위치가 어긋난다.
+    // 정규식(i 플래그)으로 원문 좌표 그대로 찾는다.
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`@${escaped}`, "giu");
+    for (const m of content.matchAll(re)) {
+      const at = m.index ?? 0;
+      const before = at > 0 ? content[at - 1] : "";
+      if (!boundary(before)) continue; // 이메일·식별자 안의 @
+      const end = at + m[0].length;
+      const after = content[end] ?? "";
+      // 이름 뒤에 글자가 이어지면(@Poke Assistant 를 Poke 로) 지목이 아니다. 문장부호는 허용.
+      const okTail = boundary(after) || (/[.,!?;:…]/.test(after) && boundary(content[end + 1] ?? ""));
+      if (!okTail) continue;
+      cands.push({ start: at, end, id: agent.id });
     }
   }
-  return [...found];
+  // 같은 자리에서 시작하면 가장 긴 이름만, 앞선 지목과 겹치는 짧은 이름은 버린다.
+  cands.sort((a, b) => a.start - b.start || b.end - a.end);
+  const out: string[] = [];
+  let covered = -1;
+  for (const c of cands) {
+    if (c.start < covered) continue;
+    covered = c.end;
+    if (!out.includes(c.id)) out.push(c.id);
+  }
+  return out;
 }

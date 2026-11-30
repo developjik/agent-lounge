@@ -64,6 +64,9 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
   const [sending, setSending] = useState(false);
   const [mention, setMention] = useState<{ query: string; index: number } | null>(null);
   const [images, setImages] = useState<OutgoingImage[]>([]);
+  // 이 초안에서 자동완성이 '대신' 정해 둔 받는 사람. 사용자가 직접 고른 받는 사람과 구분해야
+  // 여러 비서를 부를 때만 방 전체로 바꾸고, 직접 고른 DM 을 조용히 공개로 넓히지 않는다.
+  const [autoRecipient, setAutoRecipient] = useState<string | null>(null);
   const [preparing, setPreparing] = useState(false);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -178,15 +181,30 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
       }
     }
     // 받는 사람(지정 수신 = 그 비서에게만)은 **본문이 실제로 몇 명을 불렀는지**로 정한다.
-    // 이름이 서로의 접두사여도(예: Poke / Poke Assistant) 그 자리에서 가장 긴 이름만 세므로,
-    // 한 명에게 보내려던 글이 방 전체로 새거나(공개 확대) 여러 명을 부른 글이 한 명에게만 가는
-    // (지목 누락) 양쪽을 피한다.
+    // 이름이 서로의 접두사여도(예: Poke / Poke Assistant) 그 자리에서 가장 긴 이름만 센다.
+    //  - 한 명만 부르면: 그 비서에게만(자동 지정).
+    //  - 여러 명을 부르면: 방 전체. 다만 지금 받는 사람이 **이 초안에서 자동으로 정한 것**일 때만
+    //    비운다 — 사용자가 직접 고른 DM 을 본문의 이름 때문에 조용히 공개로 넓히지 않는다.
     const next = done.replaced ? done.text : text;
-    const called = everyone ? [] : mentionedAgents(next, live).filter((id) => id !== (c as Agent).id);
-    const multi = everyone || called.length > 0;
-    onRecipient(multi ? "" : (c as Agent).id);
-    if (everyone) notify?.("방의 모든 비서에게 알립니다(@다들).");
-    else if (called.length) notify?.("여러 비서를 불렀으니 방 전체로 보냅니다.");
+    if (everyone) {
+      setAutoRecipient(null);
+      onRecipient("");
+      notify?.("방의 모든 비서에게 알립니다(@다들).");
+      taRef.current?.focus();
+      return;
+    }
+    const called = mentionedAgents(next, live).filter((id) => id !== (c as Agent).id);
+    if (called.length) {
+      if (autoRecipient && autoRecipient === recipient) {
+        setAutoRecipient(null);
+        onRecipient("");
+        notify?.("여러 비서를 불렀으니 방 전체로 보냅니다.");
+      }
+      // 사용자가 직접 고른 받는 사람은 그대로 둔다(그 비서에게만 가는 글).
+    } else if (!recipient || recipient === autoRecipient) {
+      setAutoRecipient((c as Agent).id);
+      onRecipient((c as Agent).id);
+    }
     setMention(null);
     taRef.current?.focus();
   }
@@ -245,6 +263,7 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
     setText("");
     setImages([]);
     setMention(null);
+    setAutoRecipient(null);
     setSending(true);
     try {
       await onSend({ content, kind: SEND_KIND, recipient, reply_to: replyTo?.seq, attachments: attachments.length ? attachments : undefined });
@@ -454,7 +473,10 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
                 <button
                   type="button"
                   className="composer-recipient-x"
-                  onClick={() => onRecipient("")}
+                  onClick={() => {
+                    setAutoRecipient(null);
+                    onRecipient("");
+                  }}
                   aria-label="받는 사람 해제 (방 전체로)"
                   title="방 전체로"
                 >

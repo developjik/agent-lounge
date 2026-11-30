@@ -56,7 +56,7 @@ test("@다들 은 자동완성 맨 위에 뜨고 방 전체 호출로 완성된�
   assert.match(composer, /EVERYONE_LABEL = "다들"/);
   assert.match(composer, /kind: "everyone", name: EVERYONE_LABEL/, "후보 목록 맨 위에 전체 호출이 있다");
   assert.match(composer, />@\{c\.name\}</, "다른 후보와 같은 모양으로 @다들 이 보인다");
-  assert.match(composer, /onRecipient\(multi \? "" : \(c as Agent\)\.id\)/, "@다들 을 고르면 받는 사람은 비운다(방 전체)");
+  assert.match(composer, /if \(everyone\) \{\s*setAutoRecipient\(null\);\s*onRecipient\(""\)/, "@다들 을 고르면 받는 사람은 비운다(방 전체)");
 });
 
 test("그림 첨부 버튼·미리보기·붙여넣기가 있고, 고른 즉시 줄여서 보낸다", () => {
@@ -71,8 +71,10 @@ test("그림 첨부 버튼·미리보기·붙여넣기가 있고, 고른 즉시 
 });
 
 test("자동완성으로 여러 비서를 부르면 지정 수신(한 명에게만)을 비운다", () => {
-  assert.match(composer, /const called = everyone \? \[\] : mentionedAgents\(next, live\)\.filter/, "본문이 실제로 부른 비서로 판단한다");
-  assert.match(composer, /onRecipient\(multi \? "" : \(c as Agent\)\.id\)/);
+  assert.match(composer, /const called = mentionedAgents\(next, live\)\.filter/, "본문이 실제로 부른 비서로 판단한다");
+  assert.match(composer, /autoRecipient && autoRecipient === recipient/, "이 초안에서 자동으로 정한 받는 사람일 때만 방 전체로");
   assert.match(composer, /여러 비서를 불렀으니 방 전체로 보냅니다/);
   assert.match(composer, /prepareImages\(files, images\.length, images\.reduce/, "이미 붙인 그림 크기까지 합계에 넣는다");
+  // 사용자가 직접 고른 DM 은 본문의 이름 때문에 넓히지 않는다(조용한 공개 확대 금지).
+  assert.match(composer, /사용자가 직접 고른 받는 사람은 그대로 둔다/);
 });

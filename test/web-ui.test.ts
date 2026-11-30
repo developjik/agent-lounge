@@ -311,4 +311,6 @@ test("화면의 지목 목록: 이름이 서로의 접두사여도 가장 긴 �
   assert.deepEqual(mentionedAgents("@피클 그리고 @Poke Assistant", agents).sort(), ["pickle", "poke-a"]);
   assert.deepEqual(mentionedAgents("메일 a@Poke.com", agents), [], "주소 안의 @는 지목이 아니다");
   assert.deepEqual(mentionedAgents("고마워요, @Poke.", agents), ["poke"], "문장 끝 마침표는 허용");
+  // `İ` 는 소문자로 바꾸면 길이가 달라진다(i + 결합점). 원문 좌표로 찾아야 뒤의 지목을 놓치지 않는다.
+  assert.deepEqual(mentionedAgents("İstanbul 에서 @Poke 그리고 @피클", agents).sort(), ["pickle", "poke"]);
 });
