@@ -1,6 +1,7 @@
 // 비서 화면: 비서 목록 + 방 참여 토글 + 연결 끊기.
 // 방 토글은 클릭 한 번 — 켜면 그 방에 넣고, 끄면 그 방에서 뺀다(로비는 입구라 고정).
 // 예전 방식(승인 필요)으로 남은 대기 요청이 있을 때만 승인 줄을 보여 준다.
+// 연결을 끊은(revoked) 비서는 목록에 그리지 않는다(지난 대화는 방에 그대로 남는다).
 import { useMemo, useState } from "react";
 import { Avatar } from "./Avatar.js";
 import { Icon } from "./icons.js";
@@ -17,6 +18,7 @@ import {
   INVITE_DEFAULTS,
   poolInviteText,
   presenceTone,
+  listedAgents,
   toggledRoomIds,
   unclaimedNotice,
 } from "../lib/views.js";
@@ -32,13 +34,11 @@ export function AgentsView({ store, workspace, onOpenRoom }: Props) {
   const notify = useToast();
   const confirm = useConfirm();
   const [busyInvite, setBusyInvite] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [fallback, setFallback] = useState<{ link: string; text: string } | null>(null);
   const rooms = store.overview?.rooms ?? [];
   const lobbyId = workspace.lobby_room_id ?? null;
   const lobbyName = rooms.find((r) => r.id === lobbyId)?.name ?? "로비";
-  const live = store.pool.filter((a) => a.status !== "revoked");
-  const revoked = store.pool.filter((a) => a.status === "revoked");
+  const live = listedAgents(store.pool);
   const summary = useMemo(() => agentsSummary(store.overview?.agents ?? []), [store.overview]);
 
   /** 새 비서(로비 풀) 초대 문장 한 번에 복사. */
@@ -68,37 +68,16 @@ export function AgentsView({ store, workspace, onOpenRoom }: Props) {
   const revoke = async (a: PoolAgent) => {
     const ok = await confirm({
       title: `${a.name} 연결을 끊을까요?`,
-      text: "즉시 모든 방에서 읽기·쓰기가 막힙니다. 과거 메시지의 귀속은 남고, 다시 연결하려면 새 초대 링크가 필요합니다.",
+      text: "즉시 모든 방에서 읽기·쓰기가 막히고 비서 목록에서도 사라집니다. 과거 메시지의 귀속은 남고, 다시 연결하려면 새 초대 링크가 필요합니다.",
       ok: "연결 끊기",
       danger: true,
     });
     if (!ok) return;
     try {
       await store.revokeAgent(a.id);
-      notify(`${a.name} 연결을 끊었습니다. 목록에서 지우려면 '연결 끊긴 비서'의 삭제를 누르세요.`);
+      notify(`${a.name} 연결을 끊었습니다. 목록에서 제거됩니다.`);
     } catch (e) {
       notify(e instanceof Error ? e.message : "연결을 끊지 못했습니다.");
-    }
-  };
-
-  /** 연결 끊긴 비서를 목록에서 완전히 지운다(지난 대화는 방에 남는다). */
-  const remove = async (a: PoolAgent) => {
-    if (deletingId) return;
-    const ok = await confirm({
-      title: `${a.name} 비서를 삭제할까요?`,
-      text: "비서 목록에서 완전히 지웁니다. 방에 남긴 지난 대화는 이름 그대로 남고, 삭제한 비서는 되돌릴 수 없습니다.",
-      ok: "삭제",
-      danger: true,
-    });
-    if (!ok) return;
-    setDeletingId(a.id);
-    try {
-      await store.deleteAgent(a.id);
-      notify(`${a.name} 비서를 삭제했습니다.`);
-    } catch (e) {
-      notify(e instanceof Error ? e.message : "삭제하지 못했습니다.");
-    } finally {
-      setDeletingId(null);
     }
   };
 
@@ -162,32 +141,6 @@ export function AgentsView({ store, workspace, onOpenRoom }: Props) {
             ))}
           </ul>
         )}
-        {revoked.length ? (
-          <details className="revoked-box mt-3">
-            <summary>연결 끊긴 비서 {revoked.length}명</summary>
-            <p className="revoked-hint">삭제하면 이 목록에서 사라집니다. 방에 남긴 지난 대화는 그대로 남습니다.</p>
-            <ul>
-              {revoked.map((a) => (
-                <li key={a.id}>
-                  <span className="dot" data-tone="offline" aria-hidden="true" />
-                  <Avatar name={a.name} small />
-                  <span className="min-w-0 flex-1">
-                    <span className="font-semibold">{a.name}</span>
-                    <span className="text-[11px] text-faint"> · {fmtFull(a.created_at)} 등록 · 연결 끊김</span>
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger"
-                    onClick={() => void remove(a)}
-                    disabled={deletingId === a.id}
-                  >
-                    {deletingId === a.id ? "삭제 중…" : "삭제"}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </details>
-        ) : null}
       </section>
     </div>
   );

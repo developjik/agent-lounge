@@ -275,6 +275,11 @@ export function agentsSummary(agents: AgentSummary[]): string {
   return [live ? `비서 ${live}명` : "비서 없음", waiting ? `연결 대기 ${waiting}명` : ""].filter(Boolean).join(" · ");
 }
 
+/** 비서 화면 목록: 연결을 끊은(revoked) 비서는 그리지 않는다(지난 대화는 방에 그대로 남는다). */
+export function listedAgents<T extends { status: string }>(pool: T[]): T[] {
+  return pool.filter((a) => a.status !== "revoked");
+}
+
 /**
  * 목록 응답에서 "이 세션에서 이미 삭제한" 비서를 걸러 낸다.
  * 삭제 직전에 시작된 조회가 늦게 돌아와도 지운 행이 다시 나타나지 않게 한다

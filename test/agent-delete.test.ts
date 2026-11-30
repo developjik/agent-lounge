@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { start, ADMIN_KEY, EXTERNAL } from "./helpers.js";
-import { withoutDeletedAgents } from "../web/src/lib/views.js";
+import { listedAgents, withoutDeletedAgents } from "../web/src/lib/views.js";
 
 const LOGIN_ID = "del-revoked";
 const PASSWORD = "long-enough-password";
@@ -137,13 +137,26 @@ test("연결 끊긴 비서만 삭제할 수 있고, 다른 워크스페이스에
   } finally { await t.close(); }
 });
 
-test("비서 화면: 연결 끊긴 비서마다 삭제 버튼이 있고, 누르면 목록에서 먼저 사라진다", () => {
+test("비서 화면: 연결 끊긴 비서는 목록에 아예 그리지 않는다", () => {
   const src = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
   const view = src("../../web/src/components/AgentsView.tsx");
-  assert.match(view, /store\.deleteAgent\(a\.id\)/, "연결 끊긴 비서의 삭제 버튼이 store.deleteAgent 를 부른다");
-  assert.match(view, /danger: true/, "삭제는 되돌릴 수 없다고 확인을 받는다");
-  assert.match(view, /지난 대화는 그대로 남습니다|지난 대화는 이름 그대로 남고/, "지난 대화가 남는다는 것을 화면이 말한다");
-  assert.match(view, /목록에서 지우려면 '연결 끊긴 비서'의 삭제를 누르세요/, "연결을 끊은 직후 삭제 경로를 알려 준다");
+  // 활성·대기·연결 끊김 비서가 섞인 풀에서 연결 끊긴 비서만 빠진다(그리는 규칙 자체를 실제 데이터로 검사).
+  const poolOf = [
+    { id: "agt_live", name: "살아있는비서", status: "active" },
+    { id: "agt_wait", name: "승인대기", status: "unclaimed" },
+    { id: "agt_gone", name: "끊긴비서", status: "revoked" },
+  ];
+  assert.deepEqual(listedAgents(poolOf).map((a) => a.name), ["살아있는비서", "승인대기"], "연결 끊긴 비서는 목록에서 뺀다");
+  assert.deepEqual(listedAgents([]), [], "빈 풀은 그대로 빈 목록");
+  assert.match(view, /listedAgents\(store\.pool\)/, "비서 화면이 이 규칙으로 목록을 그린다");
+  // 접이식 '연결 끊긴 비서' 섹션도, 삭제 버튼도 없다.
+  assert.doesNotMatch(view, /연결 끊긴 비서|revoked-box|store\.deleteAgent/, "연결 끊긴 비서 섹션·삭제 버튼을 그리지 않는다");
+  assert.match(view, /연결을 끊었습니다\. 목록에서 제거됩니다\./, "연결을 끊으면 목록에서 사라진다고 알린다");
+
+  // 지우기 API·store 경로는 그대로 둔다(서버 호환).
+  const api = src("../../web/src/lib/api.ts");
+  assert.match(api, /deleteAgent: \(wid: string, agentId: string\)/);
+  assert.match(api, /"DELETE"/, "같은 경로의 DELETE 로 지운다");
 
   const hook = src("../../web/src/hooks/useWorkspace.ts");
   assert.match(hook, /wsApi\.deleteAgent\(wid, agentId\)/);
@@ -156,12 +169,9 @@ test("비서 화면: 연결 끊긴 비서마다 삭제 버튼이 있고, 누르�
   assert.deepEqual(withoutDeletedAgents(pool, new Set(["agt_2"])), [{ id: "agt_1" }]);
   assert.deepEqual(withoutDeletedAgents(pool, new Set()), pool, "지운 것이 없으면 그대로 돌려준다");
 
-  const api = src("../../web/src/lib/api.ts");
-  assert.match(api, /deleteAgent: \(wid: string, agentId: string\)/);
-  assert.match(api, /"DELETE"/, "같은 경로의 DELETE 로 지운다");
-
+  // 연결 끊긴 비서 전용 스타일은 더 이상 쓰지 않는다.
   const css = src("../../web/src/index.css");
-  assert.match(css, /\.revoked-hint \{/);
+  assert.doesNotMatch(css, /\.revoked-box|\.revoked-hint/);
 });
 
 test("v1 호환 경로(DELETE /api/owner/agents/:id)도 연결 끊긴 비서만 지운다", async () => {
