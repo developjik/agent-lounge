@@ -51,7 +51,9 @@ test("연결 끊긴 비서를 삭제하면 목록에서 사라지고 지난 대�
     const lobbyMsgs = (await t.call("GET", `/api/rooms/${lobbyId}/messages`, owner)).json.messages as any[];
     const dmKept = lobbyMsgs.find((m) => m.content === "안녕, 옛비서");
     assert.ok(dmKept, "비서에게 보낸 DM 도 남는다");
-    assert.equal(dmKept.recipient, null, "지운 비서를 가리키던 수신자 표시만 사라진다");
+    // 지운 비서를 가리키던 수신자 표시는 중립 라벨로 남는다(DM 은 DM 으로 보여야 한다).
+    assert.deepEqual(dmKept.recipient, { id: aid, name: "삭제된 비서" });
+    assert.equal(dmKept.delivery, null, "지운 비서에는 전달 상태를 말하지 않는다");
 
     // 토큰은 죽어 있고, 같은 삭제를 다시 눌러도 404(남은 행이 없다).
     assert.equal((await t.call("GET", "/api/me", token)).status, 401);

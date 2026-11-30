@@ -97,6 +97,9 @@ export function useWorkspace({ workspace, roomId, view, onUnauthorized }: Params
   // 이 세션에서 지운 방. 화면 경로가 아직 그 방을 가리키는 짧은 사이에 다시 읽어
   // 404(방을 찾을 수 없습니다)를 만들지 않는다.
   const removedRooms = useRef<Set<string>>(new Set());
+  // 이 세션에서 삭제한 비서. 삭제 직전에 시작된 목록 조회가 늦게 끝나도 지운 행을 되살리지 않는다
+  // (비서 ID 는 다시 쓰지 않으므로 영구히 걸러도 된다).
+  const deletedAgents = useRef<Set<string>>(new Set());
   const loopRef = useRef<() => void>(() => {});
   const timerRef = useRef<number | undefined>(undefined);
 
@@ -168,7 +171,7 @@ export function useWorkspace({ workspace, roomId, view, onUnauthorized }: Params
           if (opts.agentsView || currentView === "agents") {
             const [poolRes, reqRes] = await Promise.all([wsApi.agents(wid), wsApi.joinRequests(wid, "pending")]);
             if (!alive.current || generation !== gen.current) return 0;
-            setPool(poolRes.agents);
+            setPool(poolRes.agents.filter((a) => !deletedAgents.current.has(String(a.id))));
             setRequests(reqRes.requests);
           }
 
@@ -329,10 +332,12 @@ export function useWorkspace({ workspace, roomId, view, onUnauthorized }: Params
     async (agentId: string) => {
       // 서버 응답을 기다리지 않고 목록에서 먼저 지운다('삭제하면 바로 없애자').
       // 실패하면 아래에서 다시 읽어 원래 목록으로 되돌린다.
+      deletedAgents.current.add(String(agentId));
       setPool((prev) => prev.filter((a) => a.id !== agentId));
       try {
         await wsApi.deleteAgent(wid, agentId);
       } catch (e) {
+        deletedAgents.current.delete(String(agentId));
         await refresh({ agentsView: true });
         throw e;
       }
