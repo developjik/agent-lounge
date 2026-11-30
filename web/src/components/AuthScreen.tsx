@@ -384,11 +384,6 @@ export function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
           </div>
         ) : null}
 
-        {mode !== "created" ? (
-          <p className="mt-4 text-center text-[11px] leading-relaxed text-faint">
-            예전 콘솔은 <a className="msg-link" href="/ui/">/ui/</a> 에서 열립니다
-          </p>
-        ) : null}
       </div>
     </div>
   );

@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { activeAgent, DELIVERY_LABEL, deliveryNotice, groupedWith, historyFloorLabel, plainPreview, recipientReset, remainLabel, senderName } from "../web/src/lib/format.js";
 import { tokenizeLine } from "../web/src/lib/inline.js";
 import { completeMention, mentionTokenAt } from "../web/src/lib/mention.js";
+import { base64Bytes, fitWithin, formatBytes, imageRejectReason, isAllowedImage, MAX_IMAGE_BYTES } from "../web/src/lib/image.js";
 import type { Agent } from "../web/src/lib/types.js";
 
 const agent = (id: string, name: string, status: string): Agent => ({ id, name, status }) as Agent;
@@ -263,4 +264,30 @@ test("mentionTokenAt은 커서 바로 앞의 지목 구간만 찾는다", () => 
   assert.equal(mentionTokenAt("가 @Pi 나", 6), null, "커서 뒤에 글자가 이어지면 자동완성 대상이 아니다");
   assert.equal(mentionTokenAt("@", 1)?.query, "", "이름 없이 @만 쳐도 후보를 보여 줄 수 있다");
   assert.equal(mentionTokenAt("메일 a@b", 7), null, "주소 일부의 @는 지목이 아니다");
+});
+
+test("@다들 은 전체 호출 멘션 칩으로 표시된다", () => {
+  const parts = tokenizeLine("@다들 확인 부탁", []);
+  const chip = parts.find((p) => p.type === "mention");
+  assert.equal(chip?.everyone, true);
+  assert.equal(chip?.text, "@다들");
+  assert.equal(tokenizeLine("@피클 확인", []).some((p) => p.type === "mention"), false, "등록되지 않은 이름은 글자 그대로");
+});
+
+test("그림 첨부: 형식·크기 검사와 리사이즈 계산이 서버 상한과 같다", () => {
+  assert.equal(isAllowedImage("image/png"), true);
+  assert.equal(isAllowedImage("image/svg+xml"), false);
+  assert.equal(imageRejectReason({ type: "image/svg+xml", size: 100 }), "PNG·JPG·WebP·GIF 그림만 올릴 수 있습니다.");
+  assert.equal(imageRejectReason({ type: "image/png", size: 13_000_000 }), "그림이 너무 큽니다(12MB 이하). 화면을 캡처해 다시 올려 주세요.");
+  assert.equal(imageRejectReason({ type: "image/png", size: 1000 }), null);
+  assert.deepEqual(fitWithin(3000, 1000), { width: 1400, height: 467 });
+  assert.deepEqual(fitWithin(800, 600), { width: 800, height: 600 }, "원본보다 키우지 않는다");
+  // base64 바이트 계산과 400KB 상한.
+  assert.equal(base64Bytes("AAAA"), 3);
+  assert.equal(base64Bytes("AAA="), 2);
+  assert.equal(base64Bytes("AA=="), 1);
+  assert.equal(base64Bytes("A".repeat(533_336)), Math.floor((533_336 * 3) / 4));
+  assert.ok(MAX_IMAGE_BYTES === 400_000);
+  assert.equal(formatBytes(12_345), "12KB");
+  assert.equal(formatBytes(1_500_000), "1.5MB");
 });

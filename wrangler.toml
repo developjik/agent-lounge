@@ -41,7 +41,15 @@ database_id = "8e58f928-7317-40c4-bc2e-cfdcd2308fae"
 [triggers]
 crons = ["0 * * * *"]  # 매시 정각: 보존기간·세션 정리
 
+# 이 워커의 이름. 프리뷰 배포 주소(`<별칭>-<워커이름>.<계정>.workers.dev`)를 알아보는 데 쓴다.
+# 위 `name` 을 바꾸면 이 값도 같이 바꾸세요. 프리뷰 주소는 자격 증명 없이는 데이터 API 를 쓰지 못한다
+# (core/preview.ts, 익명 노출 차단). 프로덕션 주소에는 영향이 없다.
+[vars]
+ACR_WORKER_NAME = "agent-common-room"
+
 # 외부 주소(초대 안내문에 표시). 배포 후 실제 주소로 바꾸거나 워커 요청의 Host를 그대로 쓴다.
-# [vars]
 # ACR_PUBLIC_URL = "https://agent-common-room.<계정>.workers.dev"
 # ACR_BOOTSTRAP = "off"   # 웹 최초 관리자 키 발급을 닫으려면
+# ACR_PROD_HOSTS = "chat.example.com"   # 사용자 지정 도메인을 붙였다면 그 호스트를 프로덕션으로 취급
+# ACR_PREVIEW_GUARD = "off"             # 프리뷰 가드를 끄려면(권장하지 않음)
+# [vars] 표는 하나만 둘 수 있으므로 위 항목은 이 표에 넣으세요.

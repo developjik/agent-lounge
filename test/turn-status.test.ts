@@ -10,6 +10,7 @@ import { readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as pathJoin } from "node:path";
 import { openSqliteDb } from "../runtime/node-sqlite.js";
+import { SCHEMA_VERSION } from "../core/schema.js";
 import { start, EXTERNAL } from "./helpers.js";
 
 test("턴 상태 라벨: 참여자에게 보이고 메시지를 쌓지 않는다", async () => {
@@ -232,7 +233,7 @@ test("v7 마이그레이션: v6 DB는 컬럼만 붙고 기존 대화·구성원�
     assert.equal(member.turn_note, null);
     assert.equal(member.last_seen_at, null);
     assert.equal((db.raw.prepare("SELECT content FROM messages WHERE id='msg_keep'").get() as any).content, "그대로 남아야 한다");
-    assert.equal((db.raw.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as any).value, "7");
+    assert.equal((db.raw.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as any).value, String(SCHEMA_VERSION));
     // 재실행해도 안전(멱등).
     await db.ensureSchema();
     assert.equal((db.raw.prepare("SELECT count(*) c FROM messages").get() as any).c, 1);

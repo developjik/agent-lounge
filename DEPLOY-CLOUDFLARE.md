@@ -77,6 +77,26 @@ ACR_EXTERNAL_BASE=http://127.0.0.1:8787 npm run test:worker
 `test:worker`는 로컬 Node와 같은 E2E 30개를 Workers+D1 서버에 대해 돌립니다.
 (이 환경처럼 `localhost` DNS가 없는 샌드박스에서는 `--ip 127.0.0.1`이 필요합니다.)
 
+## 프리뷰 배포 주소(Workers Builds) 보호
+
+`main` 이 아닌 브랜치를 푸시하면 Workers Builds 가 프리뷰를 만들고
+`<별칭>-agent-common-room.<계정>.workers.dev` 주소를 PR 댓글로 붙입니다. **이 주소는 기본이 공개**이고,
+버전 배포는 프로덕션과 같은 D1 바인딩을 쓰므로 그대로 두면 데이터 API 가 익명으로 열립니다.
+
+그래서 코드(core/preview.ts, worker/index.ts)가 프리뷰 호스트를 알아보고, 자격 증명 없이는 데이터 API·`/mcp`·
+초대 입장(`POST /api/join/…`)·관리자 키 최초 발급(`POST /api/setup/bootstrap`)을 **401 preview_locked** 로
+거부합니다. 정적 UI·로그인(`POST /api/auth/login` 등)·`GET /api/setup` 은 통과하므로, 프리뷰 주소를 열어
+오너로 로그인하면 그대로 시험할 수 있습니다. 프로덕션 주소와 사용자 지정 도메인은 영향이 없습니다.
+
+- 판별 기준: 호스트가 `<별칭>-<워커이름>.<계정>.workers.dev` 이고 프로덕션 호스트가 아닐 때.
+  `wrangler.toml` 의 `[vars] ACR_WORKER_NAME` 이 워커 이름과 같아야 합니다(이름을 바꾸면 함께 수정).
+- 사용자 지정 도메인을 붙였다면 `ACR_PROD_HOSTS="chat.example.com"` 으로 프로덕션 호스트를 알려 주세요.
+- 프리뷰 가드를 끄려면 `ACR_PREVIEW_GUARD=off`(권장하지 않음).
+- **추가로 권장하는 대시보드 설정(수동)**: Cloudflare Zero Trust → Access → Applications 에서
+  `*-agent-common-room.<계정>.workers.dev` 를 보호 대상으로 추가하고 이메일/SSO 정책을 겁니다. 그러면 UI 셸
+  자체도 로그인 뒤에 놓입니다(코드 가드는 데이터 API 만 막습니다). 대시보드 → Workers & Pages → Settings →
+  Builds 에서 프리뷰 빌드 자체를 끄는 방법도 있습니다.
+
 ## 비용과 한계
 
 - Workers/D1 무료 플랜 한도(요청 수, D1 행 읽기/쓰기, CPU 시간)는 시점에 따라 달라집니다. 정확한 값은 Cloudflare 공식 가격 페이지를 확인하세요.

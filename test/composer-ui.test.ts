@@ -34,20 +34,38 @@ test("멘션 후보는 click으로도 고를 수 있고 전송 버튼은 이름�
   // 후보 버튼 블록만 잘라서 본다(툴바 `@` 버튼의 같은 코드에 걸려 통과하지 않게).
   const item = composer.slice(composer.indexOf('className="mention-item"'), composer.indexOf("</button>", composer.indexOf('className="mention-item"')));
   assert.match(item, /onMouseDown=\{\(e\) => e\.preventDefault\(\)\}/, "mousedown은 포커스 이동만 막는다");
-  assert.match(item, /onClick=\{\(\) => choose\(a\)\}/, "보조 기술의 click도 같은 선택으로 들어온다");
-  assert.match(composer, /aria-label=\{sending \? "보내는 중" : "전송"\}/, "모바일에서 문구를 숨겨도 이름이 남는다");
+  assert.match(item, /onClick=\{\(\) => choose\(c\)\}/, "보조 기술의 click도 같은 선택으로 들어온다");
+  assert.match(composer, /aria-label=\{sending \? "보내는 중" : preparing \? "그림 준비 중" : "전송"\}/, "모바일에서 문구를 숨겨도 이름이 남는다");
 });
 
 test("다른 곳에서 지목해 포커스를 받으면 열린 자동완성을 닫는다", () => {
   assert.match(composer, /if \(focusNonce\) \{[\s\S]{0,200}?setMention\(null\)/, "낡은 후보가 새 수신자를 덮어쓰지 않는다");
-  assert.match(composer, /completeMention\(text, caret, a\.name\)/, "완성은 본문·커서만 넘긴다");
+  assert.match(composer, /completeMention\(text, caret, name\)/, "완성은 본문·커서만 넘긴다");
 });
 
 test("플레이스홀더와 @ 호출·수신자 칩이 있다", () => {
-  assert.match(composer, /"메시지 입력 \(@로 비서 호출\)"/);
+  assert.match(composer, /"메시지 입력 \(@로 비서 호출, @다들 전체\)"/);
   assert.match(composer, /`@\$\{recipientAgent\.name\}에게만 보내기`/);
   assert.match(composer, /"답글 입력"/);
   assert.match(composer, /"메시지 입력"/);
   assert.match(composer, /composer-at/);
   assert.match(composer, /composer-recipient/);
+});
+
+test("@다들 은 자동완성 맨 위에 뜨고 방 전체 호출로 완성된다", () => {
+  assert.match(composer, /EVERYONE_LABEL = "다들"/);
+  assert.match(composer, /kind: "everyone", name: EVERYONE_LABEL/, "후보 목록 맨 위에 전체 호출이 있다");
+  assert.match(composer, />@\{c\.name\}</, "다른 후보와 같은 모양으로 @다들 이 보인다");
+  assert.match(composer, /onRecipient\(everyone \? "" : \(c as Agent\)\.id\)/, "@다들 을 고르면 받는 사람은 비운다(방 전체)");
+});
+
+test("그림 첨부 버튼·미리보기·붙여넣기가 있고, 고른 즉시 줄여서 보낸다", () => {
+  assert.match(composer, /prepareImages\(files, images\.length\)/);
+  assert.match(composer, /accept="image\/png,image\/jpeg,image\/webp,image\/gif"/);
+  assert.match(composer, /aria-label="그림 첨부"/);
+  assert.match(composer, /composer-images/);
+  assert.match(composer, /onPaste=\{onPaste\}/, "스크린샷 붙여넣기");
+  assert.match(composer, /attachments: attachments\.length \? attachments : undefined/);
+  assert.match(css, /\.composer-images \{/);
+  assert.match(css, /\.msg-images \{/);
 });

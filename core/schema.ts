@@ -232,6 +232,25 @@ const SQLITE_AGENT_WEBHOOKS = [
   )`,
 ];
 
+// v8: 메시지 그림 첨부(R2 없이 D1 에 담는 경로). base64 TEXT 로 저장하고, 메시지 삭제·보존기간 만료 때
+// 같은 트랜잭션/정리 작업에서 지운다. 전부 추가(additive)만 한다.
+const SQLITE_ATTACHMENTS = [
+  `CREATE TABLE IF NOT EXISTS message_attachments (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    message_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'image',
+    mime TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    width INTEGER,
+    height INTEGER,
+    bytes INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+];
+
 // 인덱스는 v5 이후에도 "워크스페이스당 이름 유일"을 기존 agents_live_name 으로 달성한다:
 // 새 에이전트의 agents.room_id 는 항상 그 워크스페이스의 로비 방이므로 (room_id, name_key) 유일 == (workspace, name) 유일.
 const SQLITE_INDEXES = [
@@ -255,12 +274,13 @@ const SQLITE_INDEXES = [
   `CREATE INDEX IF NOT EXISTS rooms_ws ON rooms(workspace_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS agents_ws ON agents(workspace_id, status)`,
   `CREATE INDEX IF NOT EXISTS messages_sender_time ON messages(sender_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_attachments_message ON message_attachments(room_id, seq)`,
 ];
 
 /** SQLite/D1용 전체 DDL. 순서대로 실행하면 새 DB가 바로 쓸 수 있는 상태가 된다. */
 /** 테이블 DDL(신규 DB용)과 인덱스 DDL을 나눠 둔다. v4 DB에는 인덱스가 가리키는 컬럼(workspace_id 등)이
  * 아직 없으므로, migrate 는 "테이블 → 컬럼 추가 → 인덱스" 순서로 실행해야 한다. */
-export const SQLITE_TABLE_STATEMENTS: string[] = [...SQLITE_BASE, ...SQLITE_WEBHOOKS, ...SQLITE_AGENT_WEBHOOKS];
+export const SQLITE_TABLE_STATEMENTS: string[] = [...SQLITE_BASE, ...SQLITE_WEBHOOKS, ...SQLITE_AGENT_WEBHOOKS, ...SQLITE_ATTACHMENTS];
 export const SQLITE_INDEX_STATEMENTS: string[] = [...SQLITE_INDEXES];
 export const SQLITE_SCHEMA_STATEMENTS: string[] = [...SQLITE_TABLE_STATEMENTS, ...SQLITE_INDEX_STATEMENTS];
 
@@ -484,6 +504,24 @@ const PG_AGENT_WEBHOOKS = [
   )`,
 ];
 
+// SQLITE_ATTACHMENTS 와 같은 논리 스키마(시각만 BIGINT).
+const PG_ATTACHMENTS = [
+  `CREATE TABLE IF NOT EXISTS message_attachments (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    message_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'image',
+    mime TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    width INTEGER,
+    height INTEGER,
+    bytes INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    created_at BIGINT NOT NULL
+  )`,
+];
+
 const PG_INDEXES = [
   `CREATE UNIQUE INDEX IF NOT EXISTS agents_live_name ON agents(room_id, name_key) WHERE status IN ('unclaimed','active')`,
   `CREATE UNIQUE INDEX IF NOT EXISTS messages_idem ON messages(room_id, sender_id, client_id) WHERE client_id IS NOT NULL`,
@@ -505,10 +543,11 @@ const PG_INDEXES = [
   `CREATE INDEX IF NOT EXISTS rooms_ws ON rooms(workspace_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS agents_ws ON agents(workspace_id, status)`,
   `CREATE INDEX IF NOT EXISTS messages_sender_time ON messages(sender_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_attachments_message ON message_attachments(room_id, seq)`,
 ];
 
 /** Postgres용 전체 DDL. */
-export const POSTGRES_TABLE_STATEMENTS: string[] = [...PG_BASE, ...PG_WEBHOOKS, ...PG_AGENT_WEBHOOKS];
+export const POSTGRES_TABLE_STATEMENTS: string[] = [...PG_BASE, ...PG_WEBHOOKS, ...PG_AGENT_WEBHOOKS, ...PG_ATTACHMENTS];
 export const POSTGRES_INDEX_STATEMENTS: string[] = [...PG_INDEXES];
 export const POSTGRES_SCHEMA_STATEMENTS: string[] = [...POSTGRES_TABLE_STATEMENTS, ...POSTGRES_INDEX_STATEMENTS];
 
@@ -542,7 +581,8 @@ export function addedColumns(dialect: "sqlite" | "postgres"): Array<{ table: str
 // v6 = agent_webhooks 추가(에이전트별 웹훅 푸시). v5 DB는 첫 요청에서 이 테이블만 추가된다.
 // v7 = room_members 에 턴 상태 라벨(turn_status·turn_note·turn_seq·turn_at)과 방 단위 마지막 확인(last_seen_at) 컬럼 추가.
 //      v6 DB는 첫 요청에서 이 컬럼들만 ALTER 로 붙는다(기존 행은 turn_status='idle' 기본값).
-export const SCHEMA_VERSION = 7;
+// v8 = message_attachments 표(메시지 그림). v7 DB는 첫 요청에서 이 표·인덱스만 추가된다.
+export const SCHEMA_VERSION = 8;
 
 /** 백필·불변식 검증이 다루는 테이블(테스트가 재사용). */
 export const V5_TABLES = ["owners", "owner_sessions", "workspaces", "room_members", "owner_reads", "upgrade_tickets"];

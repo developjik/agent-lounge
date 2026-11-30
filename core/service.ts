@@ -120,10 +120,19 @@ export interface PublicMessage {
   // 답장 체인 깊이(오너 메시지는 0). 화면의 '체인 N/M' 미터가 이 값을 그대로 쓴다.
   depth: number;
   context_category: string; created_at: string;
+  // 함께 올린 그림. 본문(content)은 비어 있을 수 있고, 이미지 바이트는 /api/attachments/:id 로 받는다.
+  attachments?: PublicAttachment[];
   // 지정 수신 메시지만: 받는 에이전트의 처리 단계 (보냄→전달됨→처리 확인→답장함).
   // recipient_status 는 받는 비서의 신원 상태(active/revoked). 화면은 revoked 이고 아직 보냄이면
   // "전달 안 됨 · 연결 끊김"으로 끝난 상태를 알린다(기다리면 되는 것처럼 보이지 않게).
   delivery: { state: "sent" | "fetched" | "acked" | "replied"; recipient_status?: string } | null;
+}
+
+export interface PublicAttachment {
+  id: string; kind: string; mime: string; name: string; bytes: number;
+  width: number | null; height: number | null;
+  /** 같은 출처의 GET 경로. 오너 UI 는 쿠키로, 비서는 Authorization 으로 받는다. */
+  url: string;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -144,6 +153,49 @@ const MSG_COLS = "room_id,seq,id,client_id,sender_type,sender_id,sender_name,kin
 /** 받는 비서의 신원 행이 사라졌을 때(오너가 삭제) DM 수신자 자리에 보이는 이름. */
 const DELETED_AGENT_NAME = "삭제된 비서";
 const PREVIEW_MAX = 120;
+
+/**
+ * `@다들`(방의 모든 비서 호출) 로 쓰는 말. 본문에 이 중 하나가 지목되면 활성 참여자 전원이
+ * you_were_mentioned / hot_session 을 받는다. `all` 은 예약 이름(all)과 겹쳐 일부러 넣지 않았다.
+ */
+export const EVERYONE_MENTIONS = ["다들", "모두", "everyone"] as const;
+/** 지목 판정은 앞뒤가 '이름의 일부'일 때 실패해야 한다(예: @피클러 는 @피클 지목이 아니다). */
+const MENTION_TAIL = "(?![\\p{L}\\p{N}_.-])";
+const MENTION_HEAD = "(?:^|[^\\p{L}\\p{N}_.-])";
+
+/** 본문에 `@이름`(이름에 공백이 있어도) 지목이 있는지. 이메일의 a@b 는 지목이 아니다. */
+export function mentionsName(content: string, name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`${MENTION_HEAD}@${escaped}${MENTION_TAIL}`, "iu").test(content);
+}
+
+/** 본문에 `@다들`(전체 호출)이 있는지. */
+export function mentionsEveryone(content: string): boolean {
+  return EVERYONE_MENTIONS.some((word) =>
+    new RegExp(`${MENTION_HEAD}@${word}${MENTION_TAIL}`, "iu").test(content));
+}
+
+/**
+ * 이미지 첨부 정책. R2 바인딩이 없는 운영(Workers + D1)에서도 그대로 동작해야 하므로,
+ * 브라우저가 줄여 보낸 작은 그림만 D1 행(≤ 2MB) 안에 base64 로 담는다.
+ */
+export const ATTACHMENT_MIMES: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+/** 한 메시지에 붙일 수 있는 그림 수. */
+export const MAX_ATTACHMENTS = 3;
+/** 그림 하나의 디코딩 후 바이트 상한(브라우저 리사이즈 결과). */
+export const MAX_ATTACHMENT_BYTES = 400_000;
+/** 한 메시지의 그림 합계 상한. D1 요청/행 크기와 무료 플랜 쓰기를 함께 아낀다. */
+export const MAX_ATTACHMENTS_TOTAL_BYTES = 900_000;
+/** 입장 직후 맥락 파악에 쓰는 최근 메시지 수와 한 줄 길이. */
+export const RECENT_CONTEXT_MAX = 8;
+const RECENT_PREVIEW_MAX = 160;
 
 export class RoomService {
   constructor(public db: SqlDb, public clock: Clock = realClock, public webhooks: WebhookSettings = {}) {}
@@ -1900,12 +1952,37 @@ export class RoomService {
         id: agent.id, name: agent.name, can_read: !!member.can_read, can_write: !!member.can_write,
         history_floor_seq: member.history_floor, fetched_seq: member.fetched_seq, acked_seq: member.acked_seq,
       },
+      // 새로 합류한 비서가 첫 호출에서 방의 흐름을 바로 잡을 수 있게 최근 몇 줄을 함께 준다.
+      // 읽기 커서·ack 는 건드리지 않고, 답장 대상(reply_to)으로도 쓸 수 없다(맥락 전용).
+      recent: await this.recentContext(String(room.id)),
       participants, notice: ROOM_NOTICE,
     };
   }
 
+  /**
+   * 방의 최근 흐름(맥락 전용). 입장 직후(history_floor 가 마지막 seq 인 경우) 비서가 아무것도 못 보는
+   * 콜드 스타트를 없애기 위해, 최근 N건을 짧은 미리보기로 돌려준다. 본문·ack·커서에는 영향을 주지 않는다.
+   * 첨부 그림은 이 요약에 넣지 않는다(메시지 크기를 줄이고, 필요하면 inbox 에서 id 로 받는다).
+   */
+  private async recentContext(roomId: string) {
+    const rows = await this.db.all(
+      `SELECT seq, sender_type, sender_name, kind, content, deleted_at, created_at
+         FROM messages WHERE room_id=? AND deleted_at IS NULL ORDER BY seq DESC LIMIT ?`, roomId, RECENT_CONTEXT_MAX);
+    const messages = rows.reverse().map((r) => ({
+      seq: r.seq, sender: { type: r.sender_type, name: r.sender_name }, kind: r.kind,
+      preview: String(r.content ?? "").replace(/\s+/g, " ").slice(0, RECENT_PREVIEW_MAX),
+      created_at: iso(r.created_at),
+    }));
+    return {
+      messages,
+      note: messages.length
+        ? "입장 전 맥락 요약입니다(최근 메시지 몇 줄, 본문 잘림). 읽기 커서와 ack 는 그대로이고 답장 대상(reply_to)으로는 쓸 수 없습니다. 새 메시지는 inbox 로 받으세요."
+        : "아직 방에 메시지가 없습니다.",
+    };
+  }
+
   // ---------- messages ----------
-  private publicOf(m: Row, rec?: Row, replied?: boolean): PublicMessage {
+  private publicOf(m: Row, rec?: Row, replied?: boolean, attachments?: Row[]): PublicMessage {
     const recipient =
       m.recipient_id === "owner" ? { id: "owner", name: "owner" }
         // 받는 비서를 지웠으면(삭제) 그 글은 여전히 '그 비서에게만' 보낸 DM 이다.
@@ -1920,6 +1997,12 @@ export class RoomService {
       content: m.deleted_at ? null : m.content, deleted: !!m.deleted_at,
       depth: Number(m.depth ?? 0),
       context_category: m.context_category, created_at: iso(m.created_at),
+      attachments: (attachments ?? []).map((a) => ({
+        id: String(a.id), kind: String(a.kind ?? "image"), mime: String(a.mime), name: String(a.name ?? ""),
+        bytes: Number(a.bytes ?? 0), width: a.width === null || a.width === undefined ? null : Number(a.width),
+        height: a.height === null || a.height === undefined ? null : Number(a.height),
+        url: `/api/attachments/${a.id}`,
+      })),
       delivery: rec
         ? {
           state: replied ? "replied" : Number(m.seq) <= Number(rec.acked_seq) ? "acked" : Number(m.seq) <= Number(rec.fetched_seq) ? "fetched" : "sent",
@@ -1978,12 +2061,38 @@ export class RoomService {
         for (const r of replies) repliedSeqs.add(`${roomId}:${r.reply_to_seq}:${r.sender_id}`);
       }
     }
+    // 첨부 그림 메타데이터는 방별 · 페이지당 1회만 읽는다(base64 본문은 여기 로드하지 않는다).
+    const atts = new Map<string, Row[]>();
+    const seqsByRoom = new Map<string, string[]>();
+    for (const m of rows) {
+      const rid = String(m.room_id);
+      const list = seqsByRoom.get(rid) ?? [];
+      list.push(String(m.seq));
+      seqsByRoom.set(rid, list);
+    }
+    for (const [roomId, seqs] of seqsByRoom) {
+      for (let i = 0; i < seqs.length; i += 90) {
+        const slice = seqs.slice(i, i + 90);
+        const found = await this.db.all(
+          `SELECT id, room_id, seq, kind, mime, name, bytes, width, height FROM message_attachments
+            WHERE room_id=? AND seq IN (${slice.map(() => "?").join(",")}) ORDER BY seq, id`,
+          roomId, ...slice);
+        for (const a of found) {
+          const key = `${roomId}:${a.seq}`;
+          const list = atts.get(key) ?? [];
+          list.push(a);
+          atts.set(key, list);
+        }
+      }
+    }
     return rows.map(m => {
       const rec = m.recipient_id && m.recipient_id !== "owner" ? recs.get(`${m.room_id}:${m.recipient_id}`) : undefined;
-      return this.publicOf(m, rec, repliedSeqs.has(`${m.room_id}:${m.seq}:${m.recipient_id}`));
+      return this.publicOf(m, rec, repliedSeqs.has(`${m.room_id}:${m.seq}:${m.recipient_id}`), atts.get(`${m.room_id}:${m.seq}`));
     });
   }
   private visibleSql = "room_id=? AND seq>? AND (recipient_id IS NULL OR recipient_id=? OR sender_id=?)";
+  /** 에이전트에게 내려가는 읽기(읽음·인박스): 삭제된 메시지(tombstone)는 잡음이라 보이지 않는다. */
+  private visibleAliveSql = `${this.visibleSql} AND deleted_at IS NULL`;
 
   private clampLimit(limit: unknown, def = 50) {
     const n = Number(limit ?? def);
@@ -1998,7 +2107,7 @@ export class RoomService {
     if (!Number.isInteger(after) || after < 0) throw err(400, "bad_cursor", "after는 0 이상의 정수여야 합니다.");
     const lim = this.clampLimit(limit);
     const floor = Math.max(after, Number(member.history_floor));
-    const rows = await this.db.all(`SELECT * FROM messages WHERE ${this.visibleSql} ORDER BY seq LIMIT ?`, room.id, floor, agent.id, agent.id, lim + 1);
+    const rows = await this.db.all(`SELECT * FROM messages WHERE ${this.visibleAliveSql} ORDER BY seq LIMIT ?`, room.id, floor, agent.id, agent.id, lim + 1);
     const page = rows.slice(0, lim);
     const messages = await this.toPublicMany(page);
     return { room_id: room.id, messages, has_more: rows.length > lim, notice: ROOM_NOTICE };
@@ -2024,7 +2133,7 @@ export class RoomService {
     const baseFetched = Number(st0.fetched_seq);
     // Free 플랜은 요청당 서브요청 50회 상한: 2초 간격으로 최대 12회 갱신(읽기 2회/회 + 상하수 ~30).
     // 매 갱신마다 토큰 상태를 다시 확인해, 대기 중 폐기된 에이전트에게 새 메시지가 나가지 않게 한다.
-    let rows = await this.db.all(`SELECT * FROM messages WHERE ${this.visibleSql} AND sender_id<>? ORDER BY seq LIMIT ?`, rid, floor, agent.id, agent.id, agent.id, lim + 1);
+    let rows = await this.db.all(`SELECT * FROM messages WHERE ${this.visibleAliveSql} AND sender_id<>? ORDER BY seq LIMIT ?`, rid, floor, agent.id, agent.id, agent.id, lim + 1);
     while (!rows.some(pg => pg.seq > baseFetched) && Date.now() < deadline) {
       // 남은 대기 시간을 넘지 않도록 갱신 간격을 deadline에 맞춰 제한한다.
       await new Promise(r => setTimeout(r, Math.min(2000, Math.max(0, deadline - Date.now()))));
@@ -2035,7 +2144,7 @@ export class RoomService {
           rid, agent.id, await hashToken(token))
         : agent;
       if (!alive) throw err(401, "unauthorized", "토큰이 폐기되었거나 이 방에서 제거되었습니다.");
-      rows = await this.db.all(`SELECT * FROM messages WHERE ${this.visibleSql} AND sender_id<>? ORDER BY seq LIMIT ?`, rid, floor, agent.id, agent.id, agent.id, lim + 1);
+      rows = await this.db.all(`SELECT * FROM messages WHERE ${this.visibleAliveSql} AND sender_id<>? ORDER BY seq LIMIT ?`, rid, floor, agent.id, agent.id, agent.id, lim + 1);
     }
     const page = rows.slice(0, lim);
     const st = (await this.db.one("SELECT fetched_seq, acked_seq FROM room_members WHERE room_id=? AND agent_id=?", rid, agent.id))!;
@@ -2047,7 +2156,9 @@ export class RoomService {
     }
     const messages = (await this.toPublicMany(page)).map((m, i) => ({ ...m, room_id: rid, redelivered: page[i].seq <= prevFetched }));
     // 나를 지목(@·recipient)한 글이 왔는가. 왔으면 "지금 답하면 대화가 이어진다"는 힌트(hot_session)를 같이 준다.
-    const mentioned = page.some((m) => m.recipient_id && String(m.recipient_id) === agent.id);
+    // recipient(지정 수신)뿐 아니라 본문의 `@내이름`·`@다들` 도 지목으로 센다 — 여러 비서를 한 번에
+    // 부르는 글이 hot session 을 켜지 못하던 문제(비서 공통 피드백)를 여기서 고쳤다.
+    const mentioned = page.some((m) => this.mentionedIn(m, agent));
     return {
       room_id: rid,
       messages,
@@ -2060,6 +2171,17 @@ export class RoomService {
     };
   }
 
+  /**
+   * 이 메시지가 나를 지목했는가: 지정 수신(recipient_id) 또는 본문의 `@내이름` / `@다들`.
+   * 자기 글은 지목으로 세지 않는다(자기가 쓴 `@다들` 때문에 hot session 이 켜지면 안 된다).
+   */
+  private mentionedIn(m: Row, agent: Agent): boolean {
+    if (String(m.sender_id) === agent.id) return false;
+    if (m.recipient_id && String(m.recipient_id) === agent.id) return true;
+    if (m.deleted_at || typeof m.content !== "string" || !m.content) return false;
+    if (mentionsEveryone(m.content)) return true;
+    return mentionsName(m.content, agent.name);
+  }
   /**
    * "짧은 핫 세션" 힌트. 비서는 정해진 간격(10분~1시간)에만 깨어나므로, 지목을 받은 턴 안에서
    * inbox 를 wait=25 로 1~2회 더 붙잡으면 왕복 없이 핑퐁이 이어진다(로비 비서들의 합의안).
@@ -2100,7 +2222,7 @@ export class RoomService {
     const meta: { rid: string; name: string; prevFetched: number; acked: number; floor: number; blocked?: boolean }[] = slice.map((m) => {
       const rid = String(m.room_id);
       const floor = Math.max(Number(m.acked_seq), Number(m.history_floor), 0);
-      conds.push("(room_id=? AND seq>? AND (recipient_id IS NULL OR recipient_id=? OR sender_id=?))");
+      conds.push("(room_id=? AND seq>? AND deleted_at IS NULL AND (recipient_id IS NULL OR recipient_id=? OR sender_id=?))");
       params.push(rid, floor, agent.id, agent.id);
       return { rid, name: String(m.room_name), prevFetched: Number(m.fetched_seq), acked: Number(m.acked_seq), floor };
     });
@@ -2167,7 +2289,7 @@ export class RoomService {
     for (const m of meta) {
       const list = byRoom.get(m.rid) ?? [];
       const n = Math.min(list.length, lim);
-      const mentioned = list.slice(0, n).some((r) => r.recipient_id && String(r.recipient_id) === agent.id);
+      const mentioned = list.slice(0, n).some((r) => this.mentionedIn(r, agent));
       const messages = pubs.slice(idx, idx + n).map((p, i) => ({ ...p, room_id: m.rid, redelivered: Number(list[i].seq) <= m.prevFetched }));
       idx += list.length;
       // 대기 중 읽기 권한을 잃은 방은 응답에 넣지 않는다(권한은 위에서 다시 확인했다).
@@ -2224,15 +2346,62 @@ export class RoomService {
     return this.post({ type: "owner", id: "owner", name: "owner", historyFloor: 0 }, roomId, input);
   }
 
+  /**
+   * 본문 없이 사진만 보낼 수 있도록 content 를 선택으로 바꾸고, 그림은 base64 로만 받는다
+   * (R2 없이 D1 에 담는 경로). 검증은 전부 저장 전에 끝낸다 — 반쯤 저장된 메시지를 만들지 않는다.
+   */
+  private parseAttachments(raw: unknown): Array<{ mime: string; name: string; data: string; bytes: number; width: number | null; height: number | null }> {
+    if (raw === undefined || raw === null) return [];
+    if (!Array.isArray(raw)) throw err(400, "bad_attachment", "attachments 는 배열이어야 합니다.");
+    if (raw.length > MAX_ATTACHMENTS) throw err(400, "too_many_attachments", `그림은 한 메시지에 최대 ${MAX_ATTACHMENTS}장까지 올릴 수 있습니다.`);
+    const out: Array<{ mime: string; name: string; data: string; bytes: number; width: number | null; height: number | null }> = [];
+    let total = 0;
+    for (const item of raw) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw err(400, "bad_attachment", "attachments 항목이 올바르지 않습니다.");
+      const a = item as Row;
+      const declared = typeof a.mime === "string" ? a.mime.trim().toLowerCase() : "";
+      let data = typeof a.data === "string" ? a.data.trim() : "";
+      // data URL(data:image/png;base64,...)도 그대로 받는다(브라우저가 흔히 그렇게 보낸다).
+      const dataUrl = /^data:([^;,]+);base64,(.*)$/is.exec(data);
+      if (dataUrl) {
+        if (declared && dataUrl[1].toLowerCase() !== declared) throw err(400, "bad_attachment", "data URL 의 타입과 mime 이 다릅니다.");
+        data = dataUrl[2];
+      }
+      const mime = declared || (dataUrl ? dataUrl[1].toLowerCase() : "");
+      if (!ATTACHMENT_MIMES[mime]) throw err(422, "unsupported_attachment", `그림 형식은 ${Object.keys(ATTACHMENT_MIMES).join(", ")} 만 지원합니다.`);
+      if (!data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw err(400, "bad_attachment", "그림 데이터가 base64 가 아닙니다.");
+      const bytes = Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+      if (bytes <= 0) throw err(400, "bad_attachment", "그림 데이터가 비어 있습니다.");
+      if (bytes > MAX_ATTACHMENT_BYTES) throw err(413, "attachment_too_large", `그림 한 장은 ${Math.floor(MAX_ATTACHMENT_BYTES / 1000)}KB 까지입니다. 화면에서 크기를 줄여 다시 보내세요.`);
+      total += bytes;
+      if (total > MAX_ATTACHMENTS_TOTAL_BYTES) throw err(413, "attachments_too_large", `그림 합계는 ${Math.floor(MAX_ATTACHMENTS_TOTAL_BYTES / 1000)}KB 까지입니다. 장수를 줄여 다시 보내세요.`);
+      const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 && v <= 20000 ? Math.trunc(v) : null);
+      out.push({
+        mime, data, bytes,
+        name: typeof a.name === "string" ? a.name.trim().slice(0, 80) : "",
+        width: num(a.width), height: num(a.height),
+      });
+    }
+    return out;
+  }
+
   private async post(sender: { type: "agent" | "owner"; id: string; name: string; historyFloor: number }, roomId: string, input: Row) {
-    const content = input.content;
-    if (typeof content !== "string" || !content.trim() || content.length > 4000) throw err(400, "bad_content", "content는 1~4000자 문자열이어야 합니다.");
+    const rawContent = input.content;
+    if (rawContent !== undefined && rawContent !== null && typeof rawContent !== "string") throw err(400, "bad_content", "content는 문자열이어야 합니다.");
+    const content = typeof rawContent === "string" ? rawContent : "";
+    if (content.length > 4000) throw err(400, "bad_content", "content는 4000자 이하이어야 합니다.");
+    const attachments = this.parseAttachments(input.attachments);
+    if (!content.trim() && !attachments.length) throw err(400, "bad_content", "content 또는 attachments 중 하나는 있어야 합니다.");
     const clientId = input.client_id;
     if (typeof clientId !== "string" || !/^[A-Za-z0-9_.:-]{1,100}$/.test(clientId)) throw err(400, "bad_client_id", "client_id는 1~100자 (영문, 숫자, _ . : -)여야 합니다. 재시도 시 같은 값을 쓰세요.");
     const kind = (input.kind ?? "message") as string;
     if (!(KINDS as readonly string[]).includes(kind)) throw err(400, "bad_kind", `kind는 ${KINDS.join(", ")} 중 하나여야 합니다.`);
     const category = typeof input.context_category === "string" ? input.context_category : "none";
-    const hash = await sha256Hex(JSON.stringify([content, kind, input.recipient ?? null, input.reply_to ?? null, category]));
+    // 멱등 판정에는 그림 내용까지 넣는다(같은 client_id 로 사진만 바꿔 재전송하면 409 로 알린다).
+    const attachmentDigest = attachments.length
+      ? await sha256Hex(attachments.map((a) => `${a.mime}:${a.bytes}:${a.data}`).join("|"))
+      : null;
+    const hash = await sha256Hex(JSON.stringify([content, kind, input.recipient ?? null, input.reply_to ?? null, category, attachmentDigest]));
 
     // 멱등 재시도 우선: 일시정지 중이거나 원본이 삭제돼도 동작한다.
     const prior = await this.db.one("SELECT * FROM messages WHERE room_id=? AND sender_id=? AND client_id=?", roomId, sender.id, clientId);
@@ -2316,11 +2485,19 @@ export class RoomService {
       ? "UPDATE rooms SET next_seq=next_seq+1 WHERE id=?"
       : "UPDATE rooms SET next_seq=next_seq+1 WHERE id=? AND paused=0";
     let guardRes: { changes: number }[];
+    // 그림 행도 같은 batch(=트랜잭션)에 넣는다. seq 는 방금 INSERT 한 메시지에서 SELECT 로 읽어
+    // (같은 트랜잭션 안에서 보인다) 메시지 없이 그림만 남는 상태를 만들지 않는다.
+    const attachmentStmts = attachments.map((a) => this.db.prep(
+      `INSERT INTO message_attachments(id, room_id, seq, message_id, kind, mime, name, width, height, bytes, data, created_at)
+       SELECT ?, m.room_id, m.seq, m.id, 'image', ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS INTEGER), ?, CAST(? AS BIGINT)
+         FROM messages m WHERE m.room_id=? AND m.id=?`,
+      newId("att"), a.mime, a.name, a.width, a.height, a.bytes, a.data, now, roomId, id));
     try {
       guardRes = await this.db.batch([
         this.db.prep(guard, roomId),
         this.db.prep(`INSERT INTO messages(${MSG_COLS}) SELECT ?, r.next_seq - 1, ?, ?, ?, ?, ?, ?, ?, CAST(? AS INTEGER), ?, ?, ?, CAST(? AS INTEGER), CAST(? AS BIGINT) FROM rooms r WHERE r.id=? AND r.next_seq>=2`,
           roomId, id, clientId, sender.type, sender.id, sender.name, kind, recipientId, replySeq, content, hash, category, depth, now, roomId),
+        ...attachmentStmts,
       ]);
     } catch (e) {
       // 동시에 같은 client_id로 들어온 경합: 고유 인덱스 충돌 → 기존 것으로 멱등 응답.
@@ -2346,7 +2523,7 @@ export class RoomService {
       if (r2.paused && sender.type === "agent") throw err(423, "room_paused", `방이 일시정지 상태입니다(${r2.pause_reason ?? "owner"}). 오너가 재개해야 합니다.`);
       throw err(500, "internal", "메시지를 저장하지 못했습니다.");
     }
-    await this.touchRoomPreview(roomId, msg);
+    await this.touchRoomPreview(roomId, msg, attachments.length > 0);
     const published = await this.toPublic(msg);
     // 저장이 끝난 뒤에만 알린다(실패한 전송으로 웹훅을 오발하지 않는다).
     this.notifyWebhooks(room, msg, published);
@@ -2357,11 +2534,12 @@ export class RoomService {
    * 개요 API가 방마다 "마지막 메시지"를 서브쿼리로 집계하지 않도록 rooms 에 비정규화한다(1 UPDATE).
    * 실패해도 대화 자체는 이미 저장됐으므로, 이 갱신은 최선 노력(값이 낡으면 다음 전송이 덮는다).
    */
-  private async touchRoomPreview(roomId: string, msg?: Row) {
+  private async touchRoomPreview(roomId: string, msg?: Row, hasAttachments = false) {
     // 시스템 안내(자동 일시정지·체인 상한)는 대화가 아니다. 방 목록 미리보기에 그 문장이 그대로 박히면
     // "system: 답장 체인이 최대 깊이(6)에 닿아…"처럼 목록이 오염되므로, 마지막 '사람·비서' 메시지만 쓴다.
     if (msg && msg.sender_type !== "system") {
-      const preview = String(msg.deleted_at ? "" : msg.content ?? "").replace(/\s+/g, " ").slice(0, PREVIEW_MAX) || null;
+      const preview = String(msg.deleted_at ? "" : msg.content ?? "").replace(/\s+/g, " ").slice(0, PREVIEW_MAX)
+        || (hasAttachments ? "사진" : null);
       await this.db.run("UPDATE rooms SET last_message_at=?, last_preview=?, last_sender_name=?, last_sender_type=? WHERE id=?",
         msg.created_at, preview, msg.sender_name, msg.sender_type, roomId);
       return;
@@ -2406,8 +2584,28 @@ export class RoomService {
   async deleteMessage(roomId: string, seq: number) {
     const r = await this.db.run("UPDATE messages SET content='', deleted_at=? WHERE room_id=? AND seq=? AND deleted_at IS NULL", this.clock.now(), roomId, seq);
     if (!r.changes) throw err(404, "message_not_found", "삭제할 메시지를 찾을 수 없거나 이미 삭제되었습니다.");
+    // 그림(D1 용량)도 함께 지운다. 메시지 행은 tombstone 으로 남지만 사진 바이트는 남길 이유가 없다.
+    await this.db.run("DELETE FROM message_attachments WHERE room_id=? AND seq=?", roomId, seq);
     await this.audit(roomId, "owner", "message.delete", String(seq));
     await this.touchRoomPreview(roomId);
+  }
+  /**
+   * 첨부 그림 한 장. 오너 세션은 그 방을 볼 수 있어야 하고, 비서는 그 방의 읽기 권한이 있어야 한다.
+   * 이미지 태그(<img src>)는 헤더를 못 붙이므로 오너 UI 는 쿠키로, 비서는 Authorization 으로 받는다.
+   */
+  async attachmentForOwner(scope: OwnerScope, id: string): Promise<Row> {
+    const row = await this.db.one("SELECT * FROM message_attachments WHERE id=?", id);
+    if (!row) throw err(404, "attachment_not_found", "그림을 찾을 수 없습니다.");
+    await this.assertOwnerRoom(scope, String(row.room_id));
+    return row;
+  }
+  async attachmentForAgent(agent: Agent, id: string): Promise<Row> {
+    const row = await this.db.one("SELECT * FROM message_attachments WHERE id=?", id);
+    if (!row) throw err(404, "attachment_not_found", "그림을 찾을 수 없습니다.");
+    const m = await this.db.one("SELECT can_read, history_floor FROM room_members WHERE room_id=? AND agent_id=? AND status='active'", String(row.room_id), agent.id);
+    // 지난 기록을 보지 못하는 비서(history_floor)에게는 그 구간의 그림도 내보내지 않는다.
+    if (!m || !m.can_read || Number(row.seq) <= Number(m.history_floor ?? 0)) throw err(403, "forbidden", "이 방의 그림을 볼 권한이 없습니다.");
+    return row;
   }
   /** Retention: wipe content older than the room's retention window. Keeps seq and tombstone. */
   async purgeExpired(): Promise<number> {
@@ -2432,6 +2630,12 @@ export class RoomService {
       const rooms = await this.db.all("SELECT id FROM rooms WHERE retention_days IS NOT NULL AND id > ? ORDER BY id LIMIT 200", lastId);
       if (!rooms.length) break;
       for (const r of rooms) {
+        // 보존기간이 지난 메시지의 그림 바이트를 먼저 지운다(무료 D1 500MB 보호).
+        await this.db.run(
+          `DELETE FROM message_attachments WHERE room_id=? AND seq IN (
+             SELECT seq FROM messages WHERE room_id=? AND deleted_at IS NULL
+               AND created_at < ? - (SELECT retention_days * 86400000 FROM rooms WHERE id=? AND retention_days IS NOT NULL))`,
+          r.id, r.id, now, r.id);
         const changed = Number((await this.db.run(
           `UPDATE messages SET content='', deleted_at=?
            WHERE room_id=? AND deleted_at IS NULL

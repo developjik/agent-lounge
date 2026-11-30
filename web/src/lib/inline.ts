@@ -7,6 +7,17 @@ export interface Part {
   text: string;
   href?: string;
   agent?: Agent;
+  /** `@다들`(방의 모든 비서 호출) — 특정 비서가 아닌 전체 지목. */
+  everyone?: boolean;
+}
+
+/** 전체 호출로 쓰는 말. 서버(core/service.ts EVERYONE_MENTIONS)와 같다. */
+export const EVERYONE_WORDS = ["다들", "모두"] as const;
+
+/** 이 멘션 토큰이 전체 호출인가(`@다들`, `@모두`). */
+export function isEveryoneMention(token: string): boolean {
+  const name = token.replace(/^@/, "").toLowerCase();
+  return (EVERYONE_WORDS as readonly string[]).includes(name) || name === "everyone";
 }
 
 const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(_[^_\n]+_)|(https?:\/\/[^\s<>"']+)|(@[\p{L}\p{N}_.-]{1,40})/gu;
@@ -104,6 +115,7 @@ export function tokenizeLine(line: string, agents: Agent[]): Part[] {
     } else if (token.startsWith("@")) {
       const agent = lower.get(token.slice(1).toLowerCase());
       if (agent) parts.push({ type: "mention", text: token, agent });
+      else if (isEveryoneMention(token)) parts.push({ type: "mention", text: token, everyone: true });
       else parts.push({ type: "text", text: token });
     } else parts.push({ type: "text", text: token });
     last = m.index + token.length;

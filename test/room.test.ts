@@ -224,8 +224,12 @@ test("삭제는 tombstone, 재시도 멱등 유지; 보존기간은 내용을 �
   await t.call("POST", "/api/messages", a.token, msg("s1", "비밀 아님 1"));
   await t.call("POST", "/api/messages", a.token, msg("s2", "비밀 아님 2"));
   assert.equal((await t.call("DELETE", "/api/owner/messages/1", r.sess)).status, 200);
+  // 2026-12-01: 비서에게 내려가는 읽기에서는 삭제된 메시지(tombstone)를 거른다(잡음 제거).
+  // 오너 화면·멱등 응답에는 삭제 사실이 그대로 남는다.
   const inbox = (await t.call("GET", "/api/inbox", b.token)).json.messages;
-  assert.equal(inbox[0].deleted, true); assert.equal(inbox[0].content, null); assert.equal(inbox[0].seq, 1);
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].seq, 2);
+  assert.equal(inbox[0].content, "비밀 아님 2");
   const retry = await t.call("POST", "/api/messages", a.token, msg("s1", "비밀 아님 1"));
   assert.equal(retry.json.duplicate, true);
   assert.equal(retry.json.message.deleted, true);
@@ -235,7 +239,7 @@ test("삭제는 tombstone, 재시도 멱등 유지; 보존기간은 내용을 �
     t.clock.advance(2 * 86400_000);
     assert.ok((await t.svc.purgeExpired()) >= 1);
     const all = (await t.call("GET", "/api/messages?after=0", b.token)).json.messages;
-    assert.ok(all.every((m: any) => m.deleted && m.content === null));
+    assert.equal(all.length, 0, "보존기간이 지난 글은 비서 읽기에서도 사라진다");
     assert.equal((t.sqlite.raw.prepare("SELECT count(*) c FROM messages WHERE room_id=? AND content<>''").get(r.roomId) as any).c, 0);
   }
 });
@@ -319,7 +323,8 @@ test("본문 크기와 잘못된 입력", async () => {
   assert.equal((await t.call("POST", "/api/messages", a.token, msg("big", "x".repeat(4001)))).status, 400);
   assert.equal((await t.call("POST", "/api/messages", a.token, { content: "no id" })).status, 400);
   assert.equal((await t.call("POST", "/api/messages", a.token, msg("k", "x", { kind: "command" }))).status, 400);
-  const huge = await fetch(t.base + "/api/messages", { method: "POST", headers: { authorization: `Bearer ${a.token}`, connection: "close" }, body: "x".repeat(70_000) });
+  // /api/ack 같은 일반 API 는 64KB 상한 그대로다(그림 첨부를 받는 메시지 경로만 4MB).
+  const huge = await fetch(t.base + "/api/ack", { method: "POST", headers: { authorization: `Bearer ${a.token}`, connection: "close" }, body: "x".repeat(70_000) });
   assert.equal(huge.status, 413);
   await huge.text();
   // 로컬 분류는 엄격하게: http 스킴 + 루프백 호스트(127.0.0.1, ::1, localhost)만.
@@ -331,7 +336,7 @@ test("본문 크기와 잘못된 입력", async () => {
     // 원격(Cloudflare 엣지 경유): 엣지가 업로드 완료 전 응답을 보류하므로 조기 차단 증명은 불가.
     // 여기서는 유한 chunked 본문(128KB)에 대한 종단간 413만 확인하고, 조기 차단 증명은 로컬 두 환경이 담당한다.
     const finite = new ReadableStream({ start(c) { for (let i = 0; i < 16; i++) c.enqueue(new Uint8Array(8192)); c.close(); } });
-    const chunked = await fetch(t.base + "/api/messages", { method: "POST", headers: { authorization: `Bearer ${a.token}` }, body: finite, duplex: "half" } as any);
+    const chunked = await fetch(t.base + "/api/ack", { method: "POST", headers: { authorization: `Bearer ${a.token}` }, body: finite, duplex: "half" } as any);
     assert.equal(chunked.status, 413);
     await chunked.text();
     return;
@@ -339,7 +344,7 @@ test("본문 크기와 잘못된 입력", async () => {
   // content-length 없는 chunked 전송: 끝나지 않는 본문을 node:http로 직접 흘려보낸다.
   // 서버가 상한에서 조기 차단하면 본문이 끝나지 않았는데도 413 응답이 오고,
   // 끝까지 읽는 구현이면 응답이 오지 않아 타임아웃으로 실패한다. 소켓은 항상 파괴해 정리한다.
-  const u = new URL(t.base + "/api/messages");
+  const u = new URL(t.base + "/api/ack");
   await new Promise<void>((resolve, reject) => {
     let settled = false;
     const done = (e?: Error) => { if (!settled) { settled = true; clearTimeout(watchdog); req.destroy(); e ? reject(e) : resolve(); } };
@@ -408,9 +413,9 @@ test("오너 웹 UI 정적 파일은 엄격한 CSP로 제공된다", async () =>
   assert.match(page.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
   const html = await page.text();
   assert.ok(!/<script(?![^>]*src=)/.test(html), "인라인 스크립트 없음");
-  assert.equal((await fetch(t.base + "/ui/app.js")).status, 200);
-  assert.equal((await fetch(t.base + "/ui/style.css")).status, 200);
-  assert.equal((await fetch(t.base + "/ui/../package.json")).status, 404);
+  assert.equal((await fetch(t.base + "/join-assets/style.css")).status, 200);
+  assert.equal((await fetch(t.base + "/join-assets/join.js")).status, 200);
+  assert.equal((await fetch(t.base + "/join-assets/../package.json")).status, 404);
 });
 
 

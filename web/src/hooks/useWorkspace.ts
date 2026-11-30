@@ -32,6 +32,8 @@ export interface SendInput {
   kind?: string;
   recipient?: string;
   reply_to?: number;
+  /** 그림 첨부(브라우저에서 줄인 base64). */
+  attachments?: Array<{ name?: string; mime: string; data: string; width?: number | null; height?: number | null }>;
 }
 
 export interface WorkspaceStore {
@@ -369,13 +371,14 @@ export function useWorkspace({ workspace, roomId, view, onUnauthorized }: Params
   const send: WorkspaceStore["send"] = useCallback(
     async (rid, input) => {
       const client_id = `own-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const body: { client_id: string; content: string; kind?: string; recipient?: string; reply_to?: number } = {
+      const body: Parameters<typeof roomApi.say>[1] = {
         client_id,
         content: input.content,
         kind: input.kind ?? "message",
       };
       if (input.recipient) body.recipient = input.recipient;
       if (input.reply_to) body.reply_to = input.reply_to;
+      if (input.attachments?.length) body.attachments = input.attachments;
       const recipientAgent = input.recipient && roomRef.current === rid ? room?.members.find((m) => m.agent_id === input.recipient) : undefined;
       // 임시 seq 는 화면 안에서만 쓴다(정렬 키). outbox 는 항상 messages 뒤에 그려진다.
       const tempSeq = 1e15 + Math.floor(Math.random() * 1e9);
@@ -386,6 +389,12 @@ export function useWorkspace({ workspace, roomId, view, onUnauthorized }: Params
         seq: tempSeq,
         recipient: recipientAgent ? { id: recipientAgent.agent_id, name: recipientAgent.name } : null,
         reply_to: input.reply_to ?? null,
+        // 전송 전에도 그림이 바로 보이게 같은 base64 를 data URL 로 붙인다(서버 응답이 실제 URL 로 교체).
+        attachments: input.attachments?.map((a, i) => ({
+          id: `${client_id}-${i}`, kind: "image", mime: a.mime, name: a.name ?? "",
+          bytes: Math.floor((a.data.length * 3) / 4), width: a.width ?? null, height: a.height ?? null,
+          url: `data:${a.mime};base64,${a.data}`,
+        })),
       });
       setOutbox((prev) => [...prev, optimistic]);
       try {

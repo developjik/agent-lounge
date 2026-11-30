@@ -131,7 +131,7 @@ export const room = {
       `/api/rooms/${encodeURIComponent(rid)}/messages?after=${after}&limit=${limit}`,
       { signal },
     ),
-  say: (rid: string, body: { client_id: string; content: string; kind?: string; recipient?: string; reply_to?: number }) =>
+  say: (rid: string, body: { client_id: string; content: string; kind?: string; recipient?: string; reply_to?: number; attachments?: Array<{ name?: string; mime: string; data: string; width?: number | null; height?: number | null }> }) =>
     request<{ duplicate: boolean; message: T.Message }>("POST", `/api/rooms/${encodeURIComponent(rid)}/messages`, { body }),
   deleteMessage: (rid: string, seq: number) =>
     request<{ deleted: boolean }>("DELETE", `/api/rooms/${encodeURIComponent(rid)}/messages/${seq}`),

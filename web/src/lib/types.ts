@@ -224,6 +224,18 @@ export interface DeliveryState {
   recipient_status?: string;
 }
 
+/** 메시지에 함께 올린 그림. 바이트는 /api/attachments/:id (오너 UI 는 쿠키, 비서는 Bearer) 로 받는다. */
+export interface Attachment {
+  id: string;
+  kind: string;
+  mime: string;
+  name: string;
+  bytes: number;
+  width: number | null;
+  height: number | null;
+  url: string;
+}
+
 export interface Message {
   seq: number;
   id: string;
@@ -238,6 +250,8 @@ export interface Message {
   context_category: string;
   created_at: string;
   delivery: DeliveryState | null;
+  /** 함께 올린 그림(없으면 필드 자체가 없다). */
+  attachments?: Attachment[];
   /**
    * 아직 서버 응답을 기다리는 낙관 메시지(전송 중). 화면에만 있고 seq 는 임시 값이다.
    * 서버 응답이 오면 실제 메시지로 바뀌고 이 표시는 사라진다.
