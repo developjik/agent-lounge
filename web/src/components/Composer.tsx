@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { Avatar } from "./Avatar.js";
 import { Icon } from "./icons.js";
-import { completeMention, mentionTokenAt, mentionedAgents } from "../lib/mention.js";
+import { completeMention, mentionTokenAt } from "../lib/mention.js";
 import { MAX_IMAGES, formatBytes, prepareImages, type OutgoingImage } from "../lib/image.js";
 import { activeAgent, plainPreview, senderName } from "../lib/format.js";
 import type { Agent, Message } from "../lib/types.js";
@@ -67,6 +67,9 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
   // 이 초안에서 자동완성이 '대신' 정해 둔 받는 사람. 사용자가 직접 고른 받는 사람과 구분해야
   // 여러 비서를 부를 때만 방 전체로 바꾸고, 직접 고른 DM 을 조용히 공개로 넓히지 않는다.
   const [autoRecipient, setAutoRecipient] = useState<string | null>(null);
+  // 이 초안에서 두 명 이상을 골라 이미 방 전체로 보내기로 한 상태.
+  // 한 번 방 전체가 되면 이후 선택으로 다시 '한 명에게만' 으로 좁히지 않는다(지목 누락 방지).
+  const [broadcast, setBroadcast] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -180,30 +183,33 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
         setText(done.text);
       }
     }
-    // 받는 사람(지정 수신 = 그 비서에게만)은 **본문이 실제로 몇 명을 불렀는지**로 정한다.
-    // 이름이 서로의 접두사여도(예: Poke / Poke Assistant) 그 자리에서 가장 긴 이름만 센다.
-    //  - 한 명만 부르면: 그 비서에게만(자동 지정).
-    //  - 여러 명을 부르면: 방 전체. 다만 지금 받는 사람이 **이 초안에서 자동으로 정한 것**일 때만
-    //    비운다 — 사용자가 직접 고른 DM 을 본문의 이름 때문에 조용히 공개로 넓히지 않는다.
-    const next = done.replaced ? done.text : text;
+    // 받는 사람(지정 수신)은 **이 초안에서 무엇을 골랐는지**로만 정한다. 본문 글자를 훑어
+    // "다른 이름이 보이니 방 전체" 같은 추론은 하지 않는다 — 코드·인용 속 이름, 서로의 접두사인
+    // 이름 때문에 한 명에게 보내려던 글이 방 전체로 새는 일이 그 경로에서 반복됐다.
+    //   1) `@다들`            → 방 전체(명시적 전체 호출)
+    //   2) 이미 방 전체로 정함 → 그대로 방 전체(뒤에서 고른 이름이 다시 DM 으로 좁히지 않는다)
+    //   3) 자동으로 정해 둔 수신자에서 다른 비서를 또 고름 → 방 전체(여러 명 호출)
+    //   4) 그 밖(수신자 없음·사용자가 직접 고른 수신자) → 방금 고른 비서 한 명에게만
     if (everyone) {
+      setBroadcast(true);
       setAutoRecipient(null);
       onRecipient("");
       notify?.("방의 모든 비서에게 알립니다(@다들).");
+      setMention(null);
       taRef.current?.focus();
       return;
     }
-    const called = mentionedAgents(next, live).filter((id) => id !== (c as Agent).id);
-    if (called.length) {
-      if (autoRecipient && autoRecipient === recipient) {
+    if (!broadcast) {
+      if (autoRecipient && autoRecipient === recipient && autoRecipient !== (c as Agent).id) {
+        setBroadcast(true);
         setAutoRecipient(null);
         onRecipient("");
         notify?.("여러 비서를 불렀으니 방 전체로 보냅니다.");
+      } else if (autoRecipient !== recipient || !recipient) {
+        // 수신자가 없거나 사용자가 직접 고른 수신자다 → 방금 고른 비서로 바꾼다(수신 범위는 1명 그대로).
+        setAutoRecipient((c as Agent).id);
+        onRecipient((c as Agent).id);
       }
-      // 사용자가 직접 고른 받는 사람은 그대로 둔다(그 비서에게만 가는 글).
-    } else if (!recipient || recipient === autoRecipient) {
-      setAutoRecipient((c as Agent).id);
-      onRecipient((c as Agent).id);
     }
     setMention(null);
     taRef.current?.focus();
@@ -264,6 +270,7 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
     setImages([]);
     setMention(null);
     setAutoRecipient(null);
+    setBroadcast(false);
     setSending(true);
     try {
       await onSend({ content, kind: SEND_KIND, recipient, reply_to: replyTo?.seq, attachments: attachments.length ? attachments : undefined });
@@ -475,6 +482,7 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
                   className="composer-recipient-x"
                   onClick={() => {
                     setAutoRecipient(null);
+                    setBroadcast(false);
                     onRecipient("");
                   }}
                   aria-label="받는 사람 해제 (방 전체로)"

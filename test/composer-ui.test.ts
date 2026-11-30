@@ -56,7 +56,7 @@ test("@다들 은 자동완성 맨 위에 뜨고 방 전체 호출로 완성된�
   assert.match(composer, /EVERYONE_LABEL = "다들"/);
   assert.match(composer, /kind: "everyone", name: EVERYONE_LABEL/, "후보 목록 맨 위에 전체 호출이 있다");
   assert.match(composer, />@\{c\.name\}</, "다른 후보와 같은 모양으로 @다들 이 보인다");
-  assert.match(composer, /if \(everyone\) \{\s*setAutoRecipient\(null\);\s*onRecipient\(""\)/, "@다들 을 고르면 받는 사람은 비운다(방 전체)");
+  assert.match(composer, /if \(everyone\) \{\s*setBroadcast\(true\);\s*setAutoRecipient\(null\);\s*onRecipient\(""\)/, "@다들 을 고르면 받는 사람은 비운다(방 전체)");
 });
 
 test("그림 첨부 버튼·미리보기·붙여넣기가 있고, 고른 즉시 줄여서 보낸다", () => {
@@ -70,11 +70,12 @@ test("그림 첨부 버튼·미리보기·붙여넣기가 있고, 고른 즉시 
   assert.match(css, /\.msg-images \{/);
 });
 
-test("자동완성으로 여러 비서를 부르면 지정 수신(한 명에게만)을 비운다", () => {
-  assert.match(composer, /const called = mentionedAgents\(next, live\)\.filter/, "본문이 실제로 부른 비서로 판단한다");
-  assert.match(composer, /autoRecipient && autoRecipient === recipient/, "이 초안에서 자동으로 정한 받는 사람일 때만 방 전체로");
-  assert.match(composer, /여러 비서를 불렀으니 방 전체로 보냅니다/);
+test("자동완성: 한 명은 그에게만, 두 번째 비서를 고르면 방 전체(이후에도 방 전체)", () => {
+  // 본문 글자로 수신 범위를 추론하지 않는다(코드·인용 속 이름, 서로의 접두사 이름에서 DM 이 새는 경로).
+  assert.equal(/mentionedAgents|mentionsName/.test(composer), false, "본문 이름으로 수신 범위를 정하지 않는다");
+  assert.match(composer, /if \(!broadcast\) \{/, "방 전체가 되면 이후 선택이 다시 DM 으로 좁히지 않는다");
+  assert.match(composer, /autoRecipient && autoRecipient === recipient && autoRecipient !== \(c as Agent\)\.id/, "자동 지정된 수신자에서 다른 비서를 고르면 방 전체");
+  assert.match(composer, /autoRecipient !== recipient \|\| !recipient/, "수신자가 없거나 직접 고른 수신자면 방금 고른 비서로 바꾼다(1:1 유지)");
+  assert.match(composer, /setBroadcast\(true\);/, "방 전체 전환은 한 곳에서");
   assert.match(composer, /prepareImages\(files, images\.length, images\.reduce/, "이미 붙인 그림 크기까지 합계에 넣는다");
-  // 사용자가 직접 고른 DM 은 본문의 이름 때문에 넓히지 않는다(조용한 공개 확대 금지).
-  assert.match(composer, /사용자가 직접 고른 받는 사람은 그대로 둔다/);
 });
