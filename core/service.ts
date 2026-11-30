@@ -921,6 +921,30 @@ export class RoomService {
     await this.audit(String(ws.lobby_room_id ?? ""), `owner:${scope.ownerId ?? "legacy"}`, "agent.revoke", agentId);
     return { revoked: true, agent_id: agentId };
   }
+  /**
+   * 워크스페이스 단위 삭제: 연결 끊긴(revoked) 비서의 신원 행을 지워 목록에서 완전히 없앤다.
+   * 지난 대화는 messages 의 sender_name/sender_id 스냅샷으로 남아 깨지지 않는다(표시 이름 호환).
+   * 참조 테이블(room_members·agent_webhooks)은 FK CASCADE 와 같은 순서로 명시적으로 지운다
+   * (D1 외의 드라이버·레거시 DB 에서도 남는 행이 없도록).
+   */
+  async deleteWorkspaceAgent(scope: OwnerScope, workspaceId: string, agentId: string) {
+    const ws = await this.assertOwnerWorkspace(scope, workspaceId);
+    return this.deleteRevokedAgent(String(ws.id), String(ws.lobby_room_id ?? ""), `owner:${scope.ownerId ?? "legacy"}`, agentId);
+  }
+  private async deleteRevokedAgent(workspaceId: string, auditRoomId: string, actor: string, agentId: string) {
+    const agent = await this.db.one("SELECT id, name, status FROM agents WHERE id=? AND workspace_id=?", agentId, workspaceId);
+    if (!agent) throw err(404, "agent_not_found", "이 워크스페이스의 비서를 찾을 수 없습니다.");
+    // 활성 비서의 실수 삭제를 막는다: 연결을 끊어 토큰을 무효화한 뒤에만 지울 수 있다.
+    if (agent.status !== "revoked") throw err(409, "agent_not_revoked", "연결을 먼저 끊어야 삭제할 수 있습니다.");
+    const [hooks, members, gone] = await this.db.batch([
+      this.db.prep("DELETE FROM agent_webhooks WHERE agent_id=?", agentId),
+      this.db.prep("DELETE FROM room_members WHERE agent_id=?", agentId),
+      this.db.prep("DELETE FROM agents WHERE id=? AND workspace_id=? AND status='revoked'", agentId, workspaceId),
+    ]);
+    if (!batchChanges(gone)) throw err(404, "agent_not_found", "삭제할 연결 끊긴 비서를 찾을 수 없습니다.");
+    await this.audit(auditRoomId, actor, "agent.delete", `${agentId} name=${String(agent.name)} hooks=${batchChanges(hooks)} members=${batchChanges(members)}`);
+    return { deleted: true, agent_id: agentId };
+  }
 
   // ---------- 활동(방을 가로지르는 인박스) ----------
   /**
@@ -1702,6 +1726,11 @@ export class RoomService {
     if (!r.changes) throw err(404, "agent_not_found", "폐기할 활성 참여자를 찾을 수 없습니다.");
     await this.db.run("UPDATE room_members SET status='removed', removed_at=? WHERE agent_id=? AND status<>'removed'", this.clock.now(), agentId);
     await this.audit(roomId, "owner", "agent.revoke", agentId);
+  }
+  async deleteAgent(roomId: string, agentId: string) {
+    // v1 경로(/api/owner/agents/:id)도 v2 와 같은 규칙(연결 끊긴 비서만)으로 삭제한다.
+    const room = await this.room(roomId);
+    return this.deleteRevokedAgent(String(room.workspace_id ?? ""), roomId, "owner", agentId);
   }
   /**
    * 에이전트용 방 정보. 방을 지정하지 않으면 "구성원이 하나뿐인 방"으로 해석한다(구 클라이언트 호환).

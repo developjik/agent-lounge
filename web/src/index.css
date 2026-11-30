@@ -1206,6 +1206,12 @@ button {
   cursor: pointer;
   font-weight: 700;
 }
+.revoked-hint {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--acr-faint);
+}
 .revoked-box ul {
   display: flex;
   flex-direction: column;
