@@ -55,6 +55,16 @@ test("턴 상태 라벨: 참여자에게 보이고 메시지를 쌓지 않는다
 
     // 입력 검증: 없는 상태·이 방에 없는 메시지를 가리키는 대상 seq.
     assert.equal((await t.call("POST", "/api/status", a.token, { status: "busy" })).status, 400);
+    // 사유는 채팅과 같은 비밀·개인정보 필터를 지난다(방 참여자에게 그대로 보이는 문구).
+    const secret = await t.call("POST", "/api/status", a.token, { status: "needs_approval", note: "키는 acr_agt_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123" });
+    assert.equal(secret.status, 422);
+    assert.equal(secret.json.error.code, "secret_detected");
+    assert.equal((await t.call("POST", "/api/status", a.token, { status: "needs_approval", note: "메일 inwon@example.com" })).status, 422);
+    // 읽기 전용 비서(can_write=0)는 상태 문구도 남길 수 없다(다른 참여자가 읽는 쓰기다).
+    await t.call("PATCH", `/api/rooms/${r.roomId}/members/${b.id}`, r.sess, { can_write: false });
+    const ro = await t.call("POST", "/api/status", b.token, { status: "reviewing" });
+    assert.equal(ro.status, 403, ro.text);
+    await t.call("PATCH", `/api/rooms/${r.roomId}/members/${b.id}`, r.sess, { can_write: true });
     const badSeq = await t.call("POST", "/api/status", a.token, { status: "reviewing", target_seq: 99 });
     assert.equal(badSeq.status, 400);
     assert.equal(badSeq.json.error.code, "bad_target_seq");
@@ -88,6 +98,44 @@ test("inbox hot_session: 나를 지목한 글에만 켜진다", async () => {
     await t.call("POST", `/api/rooms/${r.roomId}/ack`, b.token, { seq: forB.messages[0].seq });
     const again = (await t.call("GET", "/api/inbox", b.token)).json;
     assert.equal(again.you_were_mentioned, false, "처리한 뒤에는 켜지지 않는다");
+  } finally {
+    await t.close();
+  }
+});
+
+test("집계 inbox: 방별 확인 시각이 남고, 지목받은 방만 hot 으로 표시된다", { skip: EXTERNAL }, async () => {
+  const t = await start();
+  try {
+    const r = await t.setupRoom();
+    const a = await t.join(r, "alpha");
+    const b = await t.join(r, "beta");
+    // 같은 워크스페이스에 두 번째 방을 하나 더 두고 두 비서를 구성원으로 넣는다(집계 inbox 경로).
+    const ws = (await t.svc.db.one("SELECT * FROM workspaces"))!;
+    const second = "room_second_agg";
+    const now = t.clock.now();
+    await t.svc.db.run(
+      "INSERT INTO rooms(id,name,description,created_at,owner_code_hash,workspace_id,kind) VALUES (?,?,?,?,?,?,'room')",
+      second, "두 번째 방", "", now, "hash", String(ws.id));
+    for (const agent of [a, b]) {
+      await t.svc.db.run(
+        "INSERT INTO room_members(room_id,agent_id,status,can_read,can_write,invited_at,joined_at,last_seen_at) VALUES (?,?,'active',1,1,?,?,NULL)",
+        second, agent.id, now, now);
+    }
+    await t.call("POST", `/api/rooms/${second}/messages`, a.token, { client_id: "agg-1", content: "베타 불러요", recipient: "beta" });
+
+    const t0 = t.clock.now();
+    const inbox = (await t.call("GET", "/api/inbox", b.token)).json;
+    const hot = inbox.rooms.find((x: any) => x.room_id === second);
+    assert.ok(hot, "둘째 방 묶음이 온다");
+    assert.equal(hot.you_were_mentioned, true, "지목받은 방만 hot");
+    assert.equal(hot.messages.length, 1);
+    assert.deepEqual(inbox.hot_rooms, [second]);
+    assert.equal(inbox.hot_session.active, true);
+    const lobbyRow = inbox.rooms.find((x: any) => x.room_id !== second);
+    if (lobbyRow) assert.equal(lobbyRow.you_were_mentioned, false, "로비에는 지목이 없다");
+    const seen = await t.svc.db.all("SELECT room_id, last_seen_at FROM room_members WHERE agent_id=? AND last_seen_at IS NOT NULL", b.id);
+    assert.ok(seen.length >= 1, "집계 inbox 도 방별 마지막 확인을 남긴다");
+    assert.equal(Number(seen!.find((x: any) => x.room_id === second)!.last_seen_at), t0);
   } finally {
     await t.close();
   }

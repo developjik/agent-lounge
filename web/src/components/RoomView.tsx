@@ -127,6 +127,8 @@ export function RoomView({ roomId, store, workspace, isWide, onBack }: Props) {
   };
 
   const send = async (input: SendInput) => {
+    const sentTo = input.recipient || "";
+    const sentReply = input.reply_to;
     try {
       await store.send(roomId, {
         content: input.content,
@@ -134,9 +136,11 @@ export function RoomView({ roomId, store, workspace, isWide, onBack }: Props) {
         recipient: input.recipient || undefined,
         reply_to: input.reply_to,
       });
-      setRecipient("");
+      // 전송이 끝난 뒤 정리하되, 그 사이 사용자가 '다음 메시지'의 수신자·답장을 새로 골랐다면
+      // 지우지 않는다 — 지우면 한 비서에게 보내려던 다음 글이 방 전체로 나간다.
+      setRecipient((cur) => (cur === sentTo ? "" : cur));
       setRecipientNotice(null);
-      setReplyTo(null);
+      setReplyTo((cur) => (cur && cur.seq === sentReply ? null : cur));
     } catch (e) {
       notify(e instanceof Error ? e.message : "보내지 못했습니다.");
       throw e;

@@ -87,6 +87,9 @@ export function MessageRow({ m, prev, agents, bySeq, flash, onQuoteReply, onMent
             </span>
           ) : null}
 
+          {/* 전송 중(임시 seq)인 글에는 답장·지목·삭제를 붙이지 않는다: 서버에 아직 없는 seq 라
+              답장하면 404 가 되고, 삭제는 지울 대상이 없다. */}
+          {pending ? null : (
           <div className="msg-actions" role="group" aria-label="메시지 작업">
             <button type="button" className="msg-action" onClick={() => onQuoteReply(m)} aria-label="답장" title="답장">
               <Icon name="reply" size={14} />
@@ -171,6 +174,7 @@ export function MessageRow({ m, prev, agents, bySeq, flash, onQuoteReply, onMent
               ) : null}
             </div>
           </div>
+          )}
         </div>
 
         {m.reply_to ? (

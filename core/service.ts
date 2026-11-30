@@ -1541,7 +1541,8 @@ export class RoomService {
    */
   async setTurnStatus(agent: Agent, input: { status?: unknown; note?: unknown; target_seq?: unknown }, roomId?: string | null) {
     const { room, member } = await this.resolveAgentRoom(agent, roomId);
-    this.requireMemberRead(member);
+    // 상태 문구는 다른 참여자가 읽는 '쓰기'다 — 읽기 전용(can_write=0) 비서는 남길 수 없다.
+    this.requireMemberWrite(member);
     const raw = typeof input.status === "string" ? input.status.trim().toLowerCase() : "";
     if (!(TURN_STATUSES as readonly string[]).includes(raw)) {
       throw err(400, "bad_status", `status 는 ${TURN_STATUSES.join(", ")} 중 하나여야 합니다.`);
@@ -1552,6 +1553,8 @@ export class RoomService {
     }
     // 줄바꿈·연속 공백은 접어 한 줄로 남긴다(배지에 그대로 쓰인다).
     const note = typeof input.note === "string" ? input.note.replace(/\s+/g, " ").trim().slice(0, TURN_NOTE_MAX) : "";
+    // 사유도 채팅과 같은 비밀·개인정보 필터를 지난다: 방 참여자에게 그대로 보이는 문구이기 때문이다.
+    if (note) this.contentCheck(room, note, "none");
     let targetSeq: number | null = null;
     if (input.target_seq !== undefined && input.target_seq !== null) {
       if (typeof input.target_seq !== "number" || !Number.isInteger(input.target_seq) || input.target_seq < 0) {

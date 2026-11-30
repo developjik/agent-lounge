@@ -109,3 +109,18 @@ test("방 화면: 참여자 칩은 마지막 확인과 상태 배지를 같은 �
   assert.match(panel, /turnBadge\(a\.turn\)/);
   assert.match(panel, /seenLabel\(a\)/);
 });
+
+test("전송 완료가 그 사이 고른 다음 메시지의 수신자·답장을 지우지 않는다", () => {
+  const view = src("../../web/src/components/RoomView.tsx");
+  const send = view.slice(view.indexOf("const send = async (input: SendInput)"), view.indexOf("/** 원클릭 초대"));
+  assert.match(send, /const sentTo = input\.recipient \|\| ""/);
+  assert.match(send, /setRecipient\(\(cur\) => \(cur === sentTo \? "" : cur\)\)/, "수신자가 그대로일 때만 비운다");
+  assert.match(send, /setReplyTo\(\(cur\) => \(cur && cur\.seq === sentReply \? null : cur\)\)/);
+  assert.equal(/^\s*setRecipient\(""\);$/m.test(send), false, "응답 뒤 무조건 비우지 않는다(DM 이 방 전체로 새는 회귀)");
+});
+
+test("전송 중 메시지에는 서버 작업(답장·지목·삭제)을 붙이지 않는다", () => {
+  const row = src("../../web/src/components/MessageRow.tsx");
+  assert.match(row, /\{pending \? null : \(/, "임시 seq 로 답장하면 서버가 404 가 된다");
+  assert.match(row, /!m\.deleted && !pending/);
+});
