@@ -50,6 +50,11 @@ test("턴 상태 라벨: 참여자에게 보이고 메시지를 쌓지 않는다
     // 해제(idle)는 저장하지 않는 사유 때문에 막히지 않는다 — 날짜가 전화번호로 오인되던 회귀.
     const idleWithDate = await t.call("POST", "/api/status", a.token, { status: "idle", note: "검토 완료: 2026-11-30" });
     assert.equal(idleWithDate.status, 200, idleWithDate.text);
+    assert.equal(idleWithDate.json.status, "idle");
+    const afterIdle = (await t.call("GET", "/api/room", b.token)).json;
+    assert.equal(afterIdle.participants.find((p: any) => p.name === "alpha").turn.status, "idle", "낡은 배지가 남지 않는다");
+    // 다시 라벨을 붙인 뒤, 사유 없이 지우는 기본 경로도 같은 결과여야 한다.
+    await t.call("POST", "/api/status", a.token, { status: "reviewing" });
     // idle 은 라벨과 사유를 함께 지운다.
     const idle = await t.call("POST", `/api/rooms/${r.roomId}/status`, a.token, { status: "idle" });
     assert.deepEqual({ status: idle.json.status, note: idle.json.note, target_seq: idle.json.target_seq }, { status: "idle", note: null, target_seq: null });
