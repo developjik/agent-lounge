@@ -8,7 +8,7 @@
 // 단, 내가 보낸 메시지의 전달 배지를 기다리는 동안은 4초 간격을 유지한다.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, joinRequests, room as roomApi, workspace as wsApi } from "../lib/api.js";
-import { awaitingDelivery, countNew, memberToAgent, nextFetchAfter, POLL_STEPS, pollDelay } from "../lib/views.js";
+import { awaitingDelivery, countNew, memberToAgent, nextFetchAfter, POLL_STEPS, pollDelay, withoutDeletedAgents } from "../lib/views.js";
 import type { Agent, JoinRequest, Message, Overview, PoolAgent, RoomDetail, Workspace } from "../lib/types.js";
 import type { View } from "../lib/route.js";
 
@@ -171,7 +171,7 @@ export function useWorkspace({ workspace, roomId, view, onUnauthorized }: Params
           if (opts.agentsView || currentView === "agents") {
             const [poolRes, reqRes] = await Promise.all([wsApi.agents(wid), wsApi.joinRequests(wid, "pending")]);
             if (!alive.current || generation !== gen.current) return 0;
-            setPool(poolRes.agents.filter((a) => !deletedAgents.current.has(String(a.id))));
+            setPool(withoutDeletedAgents(poolRes.agents, deletedAgents.current));
             setRequests(reqRes.requests);
           }
 

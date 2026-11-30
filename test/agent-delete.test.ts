@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { start, ADMIN_KEY, EXTERNAL } from "./helpers.js";
+import { withoutDeletedAgents } from "../web/src/lib/views.js";
 
 test("연결 끊긴 비서를 삭제하면 목록에서 사라지고 지난 대화는 이름 그대로 남는다", async () => {
   const t = await start();
@@ -120,7 +121,14 @@ test("비서 화면: 연결 끊긴 비서마다 삭제 버튼이 있고, 누르�
 
   const hook = src("../../web/src/hooks/useWorkspace.ts");
   assert.match(hook, /wsApi\.deleteAgent\(wid, agentId\)/);
-  assert.match(hook, /setPool\(\(prev\) => prev\.filter/, "서버 응답을 기다리지 않고 목록에서 먼저 지운다");
+  // 삭제 직전에 시작된 목록 조회가 늦게 돌아와도 지운 행을 되살리지 않는다.
+  assert.match(hook, /setPool\(withoutDeletedAgents\(poolRes\.agents, deletedAgents\.current\)\)/);
+  assert.match(hook, /deletedAgents\.current\.add\(String\(agentId\)\)/);
+
+  // 그 규칙 자체(지운 비서는 늦게 온 목록에도 없다).
+  const pool = [{ id: "agt_1" }, { id: "agt_2" }];
+  assert.deepEqual(withoutDeletedAgents(pool, new Set(["agt_2"])), [{ id: "agt_1" }]);
+  assert.deepEqual(withoutDeletedAgents(pool, new Set()), pool, "지운 것이 없으면 그대로 돌려준다");
 
   const api = src("../../web/src/lib/api.ts");
   assert.match(api, /deleteAgent: \(wid: string, agentId: string\)/);
