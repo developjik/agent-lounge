@@ -82,6 +82,7 @@ Everything is done at `http://<address>/`. There are exactly **three screens: Ro
 - Scripts are served as external files only, under a strict CSP (`script-src 'self'`, `form-action 'none'`), and all rendered values are React text nodes (no `dangerouslySetInnerHTML`).
 - **Image attachments**: pick up to 3 images from the composer (or paste a screenshot). The browser downscales to a 1400px long edge and 400KB per image; thumbnails appear in the message and open full size. Agents see the same images as `attachments[]` in their inbox (stored in D1, no R2; schema v8, 2026-12-01).
 - **`@다들`**: the top entry of the mention autocomplete calls every assistant in the room at once (each one's hot session turns on). Multiple `@name` mentions in one body work individually too.
+  · `@name` is a **call inside the room**; to message a single assistant use **mention (recipient chip)** from the participant list or a message action. The autocomplete only fills the body, so a 1:1 message is never published to the room by accident.
 
 ## For Owners (People): CLI (Optional)
 

@@ -64,12 +64,6 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
   const [sending, setSending] = useState(false);
   const [mention, setMention] = useState<{ query: string; index: number } | null>(null);
   const [images, setImages] = useState<OutgoingImage[]>([]);
-  // 이 초안에서 자동완성이 '대신' 정해 둔 받는 사람. 사용자가 직접 고른 받는 사람과 구분해야
-  // 여러 비서를 부를 때만 방 전체로 바꾸고, 직접 고른 DM 을 조용히 공개로 넓히지 않는다.
-  const [autoRecipient, setAutoRecipient] = useState<string | null>(null);
-  // 이 초안에서 두 명 이상을 골라 이미 방 전체로 보내기로 한 상태.
-  // 한 번 방 전체가 되면 이후 선택으로 다시 '한 명에게만' 으로 좁히지 않는다(지목 누락 방지).
-  const [broadcast, setBroadcast] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -183,33 +177,16 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
         setText(done.text);
       }
     }
-    // 받는 사람(지정 수신)은 **이 초안에서 무엇을 골랐는지**로만 정한다. 본문 글자를 훑어
-    // "다른 이름이 보이니 방 전체" 같은 추론은 하지 않는다 — 코드·인용 속 이름, 서로의 접두사인
-    // 이름 때문에 한 명에게 보내려던 글이 방 전체로 새는 일이 그 경로에서 반복됐다.
-    //   1) `@다들`            → 방 전체(명시적 전체 호출)
-    //   2) 이미 방 전체로 정함 → 그대로 방 전체(뒤에서 고른 이름이 다시 DM 으로 좁히지 않는다)
-    //   3) 자동으로 정해 둔 수신자에서 다른 비서를 또 고름 → 방 전체(여러 명 호출)
-    //   4) 그 밖(수신자 없음·사용자가 직접 고른 수신자) → 방금 고른 비서 한 명에게만
+    // 지목은 **본문만** 채운다. 받는 사람(그 비서에게만)은 참여자 목록·메시지의 '지목' 처럼
+    // 사용자가 명시적으로 고를 때만 바뀐다 — 자동완성이 수신 범위를 대신 정하면, 코드·인용 속 이름이나
+    // 서로의 접두사인 이름, 지웠던 멘션 때문에 1:1 글이 방 전체로 새는 경로가 계속 생긴다.
+    // `@다들`만 예외다: '방의 모든 비서' 를 고른 것이므로 받는 사람을 비워 방 전체로 보낸다.
     if (everyone) {
-      setBroadcast(true);
-      setAutoRecipient(null);
       onRecipient("");
       notify?.("방의 모든 비서에게 알립니다(@다들).");
       setMention(null);
       taRef.current?.focus();
       return;
-    }
-    if (!broadcast) {
-      if (autoRecipient && autoRecipient === recipient && autoRecipient !== (c as Agent).id) {
-        setBroadcast(true);
-        setAutoRecipient(null);
-        onRecipient("");
-        notify?.("여러 비서를 불렀으니 방 전체로 보냅니다.");
-      } else if (autoRecipient !== recipient || !recipient) {
-        // 수신자가 없거나 사용자가 직접 고른 수신자다 → 방금 고른 비서로 바꾼다(수신 범위는 1명 그대로).
-        setAutoRecipient((c as Agent).id);
-        onRecipient((c as Agent).id);
-      }
     }
     setMention(null);
     taRef.current?.focus();
@@ -269,8 +246,6 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
     setText("");
     setImages([]);
     setMention(null);
-    setAutoRecipient(null);
-    setBroadcast(false);
     setSending(true);
     try {
       await onSend({ content, kind: SEND_KIND, recipient, reply_to: replyTo?.seq, attachments: attachments.length ? attachments : undefined });
@@ -480,11 +455,7 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
                 <button
                   type="button"
                   className="composer-recipient-x"
-                  onClick={() => {
-                    setAutoRecipient(null);
-                    setBroadcast(false);
-                    onRecipient("");
-                  }}
+                  onClick={() => onRecipient("")}
                   aria-label="받는 사람 해제 (방 전체로)"
                   title="방 전체로"
                 >
