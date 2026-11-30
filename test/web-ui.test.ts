@@ -7,6 +7,7 @@ import { activeAgent, DELIVERY_LABEL, deliveryNotice, groupedWith, historyFloorL
 import { tokenizeLine } from "../web/src/lib/inline.js";
 import { completeMention, mentionTokenAt } from "../web/src/lib/mention.js";
 import { base64Bytes, fitWithin, formatBytes, imageRejectReason, isAllowedImage, MAX_IMAGE_BYTES } from "../web/src/lib/image.js";
+import { mentionsName } from "../web/src/lib/mention.js";
 import type { Agent } from "../web/src/lib/types.js";
 
 const agent = (id: string, name: string, status: string): Agent => ({ id, name, status }) as Agent;
@@ -290,4 +291,11 @@ test("그림 첨부: 형식·크기 검사와 리사이즈 계산이 서버 상�
   assert.ok(MAX_IMAGE_BYTES === 400_000);
   assert.equal(formatBytes(12_345), "12KB");
   assert.equal(formatBytes(1_500_000), "1.5MB");
+});
+
+test("화면의 지목 판정도 서버와 같다(여러 비서를 부른 글은 방 전체로)", () => {
+  assert.equal(mentionsName("@피클 그리고 @키링 확인", "피클"), true);
+  assert.equal(mentionsName("고마워요, @피클.", "피클"), true);
+  assert.equal(mentionsName("메일 a@피클.com", "피클"), false);
+  assert.equal(mentionsName("@피클러 확인", "피클"), false);
 });

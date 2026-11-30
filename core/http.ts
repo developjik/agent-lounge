@@ -377,7 +377,8 @@ export async function handleFetch(
         headers: {
           "content-type": String(row.mime),
           "content-length": String(bytes.byteLength),
-          "cache-control": "private, max-age=86400",
+          // 로그아웃 뒤 같은 브라우저의 다음 사용자가 캐시로 그림을 다시 보지 못하게 저장하지 않는다.
+          "cache-control": "private, no-store",
           "content-disposition": "inline",
           "x-content-type-options": "nosniff",
           "content-security-policy": "default-src 'none'; sandbox",

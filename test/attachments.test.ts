@@ -113,6 +113,11 @@ test("그림 첨부: 형식·크기·장수 상한과 빈 메시지를 거부한
     assert.equal(many.status, 400);
     assert.equal(many.json.error.code, "too_many_attachments");
 
+    // 잘못된 패딩(길이가 4의 배수가 아님)은 저장 전에 거부한다.
+    const badPad = await post({ client_id: "img-bad-6", attachments: [{ mime: "image/png", data: "AAAAA" }] });
+    assert.equal(badPad.status, 400);
+    assert.equal(badPad.json.error.code, "bad_attachment");
+
     // 같은 client_id 로 그림을 바꿔 재전송하면 409(멱등 위반을 조용히 덮지 않는다).
     const first = await post({ client_id: "img-idem", attachments: [{ mime: "image/png", data: PNG_1PX }] });
     assert.equal(first.status, 201);
@@ -138,6 +143,28 @@ test("그림 첨부: 메시지를 지우면 그림 바이트도 사라진다", a
     assert.equal((await fetch(t.base + url, { headers: { authorization: `Bearer ${a.token}` } })).status, 200);
     assert.equal((await t.call("DELETE", `/api/rooms/${r.roomId}/messages/${posted.json.message.seq}`, r.sess)).status, 200);
     assert.equal((await fetch(t.base + url, { headers: { authorization: `Bearer ${a.token}` } })).status, 404);
+  } finally {
+    await t.close();
+  }
+});
+
+test("그림 첨부: 나에게 오지 않은 DM 의 그림은 열 수 없다", async () => {
+  const t = await start();
+  try {
+    const r = await t.setupRoom();
+    const a = await t.join(r, "alpha");
+    const b = await t.join(r, "beta");
+    const c = await t.join(r, "gamma");
+    const posted = await t.call("POST", `/api/rooms/${r.roomId}/messages`, a.token, {
+      client_id: "dm-img", recipient: "beta", content: "베타에게만",
+      attachments: [{ mime: "image/png", data: PNG_1PX }],
+    });
+    const url = posted.json.message.attachments[0].url;
+    assert.equal((await fetch(t.base + url, { headers: { authorization: `Bearer ${b.token}` } })).status, 200, "받는 비서");
+    assert.equal((await fetch(t.base + url, { headers: { authorization: `Bearer ${c.token}` } })).status, 403, "같은 방의 다른 비서");
+    assert.equal((await fetch(t.base + url, { headers: { authorization: `Bearer ${r.sess}` } })).status, 200, "오너");
+    assert.equal((await fetch(t.base + url)).status, 401, "익명");
+    assert.equal(a.token.length > 0, true);
   } finally {
     await t.close();
   }

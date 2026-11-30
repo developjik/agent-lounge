@@ -56,12 +56,13 @@ export function imageRejectReason(file: { type?: string; size?: number }): strin
  * 고른 파일들을 메시지 첨부로 준비한다. 장수·합계 상한을 넘으면 그만큼만 받는다.
  * 실패한 파일은 이유와 함께 돌려주고(화면이 토스트로 알린다), 나머지는 그대로 보낸다.
  */
-export async function prepareImages(files: File[], already: number): Promise<{ images: OutgoingImage[]; errors: string[] }> {
+export async function prepareImages(files: File[], alreadyCount: number, alreadyBytes = 0): Promise<{ images: OutgoingImage[]; errors: string[] }> {
   const images: OutgoingImage[] = [];
   const errors: string[] = [];
-  let total = 0;
+  // 이미 붙인 그림의 크기까지 합쳐서 센다 — 나눠 붙였을 때 서버(합계 900KB)에서 거부되지 않게.
+  let total = alreadyBytes;
   for (const file of files) {
-    if (already + images.length >= MAX_IMAGES) {
+    if (alreadyCount + images.length >= MAX_IMAGES) {
       errors.push(`그림은 한 메시지에 ${MAX_IMAGES}장까지입니다.`);
       break;
     }
@@ -94,7 +95,8 @@ function readAsDataUrl(file: Blob): Promise<string> {
   });
 }
 
-async function decode(file: File): Promise<CanvasImageSource & { width: number; height: number }> {
+/** 대체 경로는 이미 만든 data URL 로 연다(blob: URL 은 CSP img-src 'self' data: 가 막는다). */
+async function decode(file: File, dataUrl: string): Promise<CanvasImageSource & { width: number; height: number }> {
   if (typeof createImageBitmap === "function") {
     try {
       const bitmap = await createImageBitmap(file);
@@ -104,17 +106,10 @@ async function decode(file: File): Promise<CanvasImageSource & { width: number; 
     }
   }
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(img as unknown as CanvasImageSource & { width: number; height: number });
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("그림을 열지 못했습니다."));
-    };
-    img.src = url;
+    img.onload = () => resolve(img as unknown as CanvasImageSource & { width: number; height: number });
+    img.onerror = () => reject(new Error("그림을 열지 못했습니다."));
+    img.src = dataUrl;
   });
 }
 
@@ -129,13 +124,13 @@ export async function prepareImage(file: File): Promise<OutgoingImage> {
   // GIF 는 애니메이션을 살리려고 리사이즈하지 않는다(작을 때만 허용).
   if (file.type === "image/gif") {
     if (original.bytes > MAX_IMAGE_BYTES) throw new Error("GIF 는 400KB 이하만 올릴 수 있습니다.");
-    const bitmap = await decode(file).catch(() => null);
+    const bitmap = await decode(file, source).catch(() => null);
     return {
       name: file.name || "image.gif", mime: "image/gif", data: original.data, bytes: original.bytes,
       width: bitmap?.width ?? null, height: bitmap?.height ?? null, preview: source,
     };
   }
-  const bitmap = await decode(file);
+  const bitmap = await decode(file, source);
   const size = fitWithin(bitmap.width, bitmap.height);
   const canvas = document.createElement("canvas");
   canvas.width = size.width;

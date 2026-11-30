@@ -15,6 +15,11 @@ test("mentionsName: 본문 텍스트 경계에서만 지목으로 센다", () =>
   assert.equal(mentionsName("@Poke Assistant 확인", "Poke Assistant"), true, "공백이 있는 이름도 그대로 찾는다");
   assert.equal(mentionsName("beta 라고 씀", "beta"), false);
   assert.equal(mentionsName("@beta", ""), false);
+  // 문장 끝 문장부호는 이름에 붙어도 지목이다(Devine Review 지적: `@beta.` 가 누락됐다).
+  assert.equal(mentionsName("고마워요, @beta.", "beta"), true);
+  assert.equal(mentionsName("@beta, 확인", "beta"), true);
+  // 다만 그 부호 뒤에 이름이 이어지면(점이 든 긴 이름) 짧은 이름 지목이 아니다.
+  assert.equal(mentionsName("@beta.dev 확인", "beta"), false);
 });
 
 test("mentionsEveryone: @다들·@모두만 전체 호출이다", () => {
@@ -24,6 +29,7 @@ test("mentionsEveryone: @다들·@모두만 전체 호출이다", () => {
   assert.equal(mentionsEveryone("@다들아 모여"), false, "이름 일부가 이어지면 지목이 아니다");
   assert.equal(mentionsEveryone("a@다들.com"), false);
   assert.equal(mentionsEveryone("@피클 확인"), false);
+  assert.equal(mentionsEveryone("확인 부탁해요, @다들."), true, "문장 끝 마침표가 붙어도 전체 호출이다");
 });
 
 test("본문에서 여러 비서를 부르면 모두 hot_session 이 켜진다(지정 수신 없이)", async () => {
@@ -138,11 +144,58 @@ test("새로 합류한 비서는 방 정보의 recent 로 최근 흐름을 잡�
     assert.match(info.recent.messages[1].preview, /초안/);
     assert.equal(info.you.fetched_seq, 0, "recent 는 읽기 커서를 움직이지 않는다");
     assert.equal(info.you.acked_seq, 0);
-    assert.match(info.recent.note, /맥락/);
+    assert.match(info.recent.note, /최근 흐름/);
     assert.equal(a.token.length > 0, true);
 
     const inbox = (await t.call("GET", `/api/rooms/${r.roomId}/inbox`, late.token)).json;
     assert.equal(inbox.messages.length, 0, "recent 는 inbox 로 재전달되지 않는다(맥락 전용)");
+  } finally {
+    await t.close();
+  }
+});
+
+test("recent 는 읽기 권한과 DM 수신 범위를 지킨다", async () => {
+  const t = await start();
+  try {
+    const r = await t.setupRoom();
+    const a = await t.join(r, "alpha");
+    const b = await t.join(r, "beta");
+    const c = await t.join(r, "gamma");
+    await t.call("POST", `/api/rooms/${r.roomId}/messages`, a.token, {
+      client_id: "dm-1", content: "베타에게만 보내는 비밀", recipient: "beta",
+    });
+    await t.call("POST", `/api/rooms/${r.roomId}/messages`, a.token, { client_id: "pub-1", content: "모두에게 보이는 글" });
+
+    const forBeta = (await t.call("GET", `/api/rooms/${r.roomId}`, b.token)).json;
+    assert.equal(forBeta.recent.messages.some((m: any) => m.preview.includes("비밀")), true, "받는 비서는 본다");
+    const forGamma = (await t.call("GET", `/api/rooms/${r.roomId}`, c.token)).json;
+    assert.equal(forGamma.recent.messages.some((m: any) => m.preview.includes("비밀")), false, "남의 DM 은 recent 에 없다");
+    assert.equal(forGamma.recent.messages.some((m: any) => m.preview.includes("모두에게")), true);
+
+    // 쓰기 전용 비서에게는 최근 흐름을 주지 않는다(읽기 권한 없음).
+    await t.call("PATCH", `/api/rooms/${r.roomId}/members/${c.id}`, r.sess, { can_read: false });
+    const writeOnly = (await t.call("GET", `/api/rooms/${r.roomId}`, c.token)).json;
+    assert.deepEqual(writeOnly.recent.messages, []);
+    assert.match(writeOnly.recent.note, /읽기 권한/);
+  } finally {
+    await t.close();
+  }
+});
+
+test("삭제된 마지막 메시지는 안 읽음 수에 남지 않는다", async () => {
+  const t = await start();
+  try {
+    const r = await t.setupRoom();
+    const a = await t.join(r, "alpha");
+    const b = await t.join(r, "beta");
+    const one = (await t.call("POST", `/api/rooms/${r.roomId}/messages`, a.token, { client_id: "un-1", content: "첫 글" })).json;
+    await t.call("POST", `/api/rooms/${r.roomId}/messages`, a.token, { client_id: "un-2", content: "지울 마지막 글" });
+    const before = (await t.call("GET", "/api/me", b.token)).json;
+    assert.equal(before.rooms[0].unread, 2);
+    assert.equal((await t.call("DELETE", `/api/rooms/${r.roomId}/messages/2`, r.sess)).status, 200);
+    const after = (await t.call("GET", "/api/me", b.token)).json;
+    assert.equal(after.rooms[0].unread, 1, "삭제된 글은 안 읽음으로 남지 않는다");
+    assert.equal(one.message.seq, 1);
   } finally {
     await t.close();
   }

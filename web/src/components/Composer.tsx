@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { Avatar } from "./Avatar.js";
 import { Icon } from "./icons.js";
-import { completeMention, mentionTokenAt } from "../lib/mention.js";
+import { completeMention, mentionTokenAt, mentionsName } from "../lib/mention.js";
 import { MAX_IMAGES, formatBytes, prepareImages, type OutgoingImage } from "../lib/image.js";
 import { activeAgent, plainPreview, senderName } from "../lib/format.js";
 import type { Agent, Message } from "../lib/types.js";
@@ -178,8 +178,14 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
       }
     }
     // `@다들`은 방 전체 호출이므로 받는 사람(지정 수신)은 비운다.
-    onRecipient(everyone ? "" : (c as Agent).id);
+    // 여러 비서를 부른 글(자동완성으로 이름을 이어서 고른 경우)도 마찬가지다 — 지정 수신을 남기면
+    // 그 메시지는 한 명에게만 보여 다른 지목된 비서는 받지 못한다(inbox 가시성).
+    const next = done.replaced ? done.text : text;
+    const others = everyone ? [] : live.filter((a) => a.id !== (c as Agent).id && mentionsName(next, a.name));
+    const multi = everyone || others.length > 0;
+    onRecipient(multi ? "" : (c as Agent).id);
     if (everyone) notify?.("방의 모든 비서에게 알립니다(@다들).");
+    else if (others.length) notify?.("여러 비서를 불렀으니 방 전체로 보냅니다.");
     setMention(null);
     taRef.current?.focus();
   }
@@ -209,7 +215,7 @@ export function Composer({ agents, recipient, onRecipient, replyTo, onCancelRepl
     if (!allowImages || !files.length) return;
     setPreparing(true);
     try {
-      const { images: added, errors } = await prepareImages(files, images.length);
+      const { images: added, errors } = await prepareImages(files, images.length, images.reduce((n, i) => n + i.bytes, 0));
       if (added.length) setImages((prev) => [...prev, ...added].slice(0, MAX_IMAGES));
       if (errors.length) notify?.(errors[0]);
     } finally {

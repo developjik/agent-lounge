@@ -16,7 +16,7 @@ export interface Env extends CoreEnv, PreviewEnv {
 }
 
 /** 오너 쿠키(코어와 같은 이름) 또는 Bearer 로 온 자격 증명이 실제로 유효한지. */
-async function hasCredential(svc: RoomService, request: Request): Promise<boolean> {
+async function hasCredential(svc: RoomService, request: Request, env: Env): Promise<boolean> {
   const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
   const cookie = (request.headers.get("cookie") ?? "")
     .split(";")
@@ -28,7 +28,9 @@ async function hasCredential(svc: RoomService, request: Request): Promise<boolea
   if (token.startsWith("acr_osess_")) return !!(await svc.authOwnerSession(token));
   if (token.startsWith("acr_ses_")) return !!(await svc.authSession(token));
   if (token.startsWith("acr_agt_")) return !!(await svc.authAgent(token));
-  return false;
+  // 관리자 키(시크릿)는 별도 자격 증명이다. 프리뷰에서도 최초 계정 생성·관리자 CLI 가 동작해야 한다
+  // (이 키를 아는 사람은 이미 이 배포의 소유자다).
+  return svc.checkAdminKey(env.ACR_ADMIN_KEY, token);
 }
 
 // 격리(isolate)마다 한 번만 스키마를 준비한다. 실패하면 다음 요청에서 다시 시도한다.
@@ -60,7 +62,7 @@ export default {
     // 프리뷰(브랜치/버전) 배포 주소는 기본이 공개이고 프로덕션 D1 을 볼 수 있다. 자격 증명 없이
     // 데이터 API·MCP·초대 입장을 쓰지 못하게 여기서 먼저 막는다(정적 셸과 로그인 화면은 통과).
     const url = new URL(request.url);
-    if (needsCredentialOnPreview(env, url.hostname, url.pathname, request.method) && !(await hasCredential(svc, request))) {
+    if (needsCredentialOnPreview(env, url.hostname, url.pathname, request.method) && !(await hasCredential(svc, request, env))) {
       return new Response(JSON.stringify(previewDeniedBody(url.hostname)), {
         status: 401,
         headers: {

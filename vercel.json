@@ -11,6 +11,7 @@
     { "source": "/app/(.*)", "destination": "/api/index" },
     { "source": "/manifest.webmanifest", "destination": "/api/index" },
     { "source": "/icons/(.*)", "destination": "/api/index" },
+    { "source": "/join-assets/(.*)", "destination": "/api/index" },
     { "source": "/healthz", "destination": "/api/index" },
     { "source": "/mcp", "destination": "/api/index" },
     { "source": "/join/(.*)", "destination": "/api/index" },

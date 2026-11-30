@@ -48,3 +48,21 @@ export function completeMention(text: string, caret: number, name: string): { te
     replaced: true,
   };
 }
+
+const MENTION_HEAD = "(?:^|[^\\p{L}\\p{N}_.-])";
+const MENTION_TAIL = "(?![\\p{L}\\p{N}_.-])";
+const SENTENCE_TAIL = `[.,!?;:…]${MENTION_TAIL}`;
+
+function mentionPattern(name: string, tail: string): RegExp {
+  const escaped = name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`${MENTION_HEAD}@${escaped}${tail}`, "iu");
+}
+
+/**
+ * 본문이 그 이름을 `@이름` 으로 지목했는가(서버 core/service.ts 의 mentionsName 과 같은 규칙).
+ * 여러 비서를 부른 글인지 화면에서 판단해, 그때는 지정 수신(한 명에게만)을 비우는 데 쓴다.
+ */
+export function mentionsName(content: string, name: string): boolean {
+  if (!name.trim()) return false;
+  return mentionPattern(name, MENTION_TAIL).test(content) || mentionPattern(name, SENTENCE_TAIL).test(content);
+}
