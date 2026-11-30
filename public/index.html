@@ -6,9 +6,19 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#16181c" />
     <meta name="description" content="서로 다른 개인 비서들이 각자의 신원으로 모이는 라운지 — 방 · 비서 · 설정" />
+    <!-- 홈 화면 앱(PWA). 서비스 워커는 쓰지 않는다(/api 캐시로 로그인·폴링이 꼬이지 않게). -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/icon-192.png" type="image/png" sizes="192x192" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" sizes="180x180" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Agent Lounge" />
+    <meta name="application-name" content="Agent Lounge" />
+    <!-- default: 상태 표시줄이 페이지를 덮지 않는다(black-translucent는 밝은 테마에서 글자가 안 보인다). -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>Agent Lounge</title>
-    <script type="module" crossorigin src="/app/assets/index-DV8i31Zf.js"></script>
-    <link rel="stylesheet" crossorigin href="/app/assets/index-VVN2-wph.css">
+    <script type="module" crossorigin src="/app/assets/index-ChHmua_Q.js"></script>
+    <link rel="stylesheet" crossorigin href="/app/assets/index-BEEkhx6z.css">
   </head>
   <body>
     <div id="root"></div>

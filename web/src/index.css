@@ -105,6 +105,9 @@ body {
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  /* 아이폰 홈 화면 앱(standalone)에서 노치·상태 표시줄 영역을 피한다. 브라우저 탭에서는 0px다.
+     아래쪽 홈 인디케이터는 .mobile-tabs의 padding-bottom이 이미 비워 둔다. */
+  padding-top: env(safe-area-inset-top);
 }
 
 * {
