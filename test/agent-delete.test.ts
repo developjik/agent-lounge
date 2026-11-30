@@ -9,24 +9,43 @@ import { readFileSync } from "node:fs";
 import { start, ADMIN_KEY, EXTERNAL } from "./helpers.js";
 import { withoutDeletedAgents } from "../web/src/lib/views.js";
 
+const LOGIN_ID = "del-revoked";
+const PASSWORD = "long-enough-password";
+// 외부 서버 모드(wrangler dev)는 D1 상태가 실행 사이에 남으므로 이름을 실행마다 구분한다.
+const SFX = EXTERNAL ? `-${Math.random().toString(36).slice(2, 8)}` : "";
+
+/**
+ * 오너 계정과 기본 워크스페이스. 로컬 테스트는 매번 새 DB 라 setup 이 201,
+ * 외부 서버 모드(wrangler dev)에서 이미 오너가 있으면 로그인해서 같은 워크스페이스를 다시 쓴다.
+ */
+async function ownerOf(t: Awaited<ReturnType<typeof start>>) {
+  const s = await t.call("POST", "/api/setup/owner", ADMIN_KEY, { login_id: LOGIN_ID, password: PASSWORD, workspace_name: "우리 집" });
+  if (s.status === 201) return { owner: s.json.session_token as string, wid: s.json.workspace.id as string, lobbyId: s.json.workspace.lobby_room_id as string };
+  const l = await t.call("POST", "/api/auth/login", undefined, { login_id: LOGIN_ID, password: PASSWORD });
+  assert.equal(l.status, 200, l.text);
+  const me = await t.call("GET", "/api/me", l.json.session_token);
+  return { owner: l.json.session_token as string, wid: me.json.workspaces[0].id as string, lobbyId: me.json.workspaces[0].lobby_room_id as string };
+}
+
 test("연결 끊긴 비서를 삭제하면 목록에서 사라지고 지난 대화는 이름 그대로 남는다", async () => {
   const t = await start();
   try {
-    const own = await t.call("POST", "/api/setup/owner", ADMIN_KEY, { login_id: "del-revoked", password: "long-enough-password", workspace_name: "우리 집" });
-    const owner = own.json.session_token as string;
-    const wid = own.json.workspace.id as string;
-    const lobbyId = own.json.workspace.lobby_room_id as string;
-    const room = (await t.call("POST", `/api/workspaces/${wid}/rooms`, owner, { name: "회의실" })).json;
+    const { owner, wid, lobbyId } = await ownerOf(t);
+    const room = (await t.call("POST", `/api/workspaces/${wid}/rooms`, owner, { name: `회의실${SFX}` })).json;
     const inv = (await t.call("POST", `/api/workspaces/${wid}/invites`, owner, {})).json;
-    const j = await t.call("POST", `/api/join/${inv.invite_token}`, undefined, { display_name: "옛비서", product: "test" });
+    const name = `옛비서${SFX}`;
+    // 외부 서버 모드에서도 이번 실행이 남긴 글만 찾도록 본문에 실행 구분자를 넣는다.
+    const roomText = `이 방에 남긴 지난 대화${SFX}`;
+    const dmText = `안녕, ${name}`;
+    const j = await t.call("POST", `/api/join/${inv.invite_token}`, undefined, { display_name: name, product: "test" });
     const aid = j.json.agent_id as string;
     const token = j.json.agent_token as string;
     await t.call("POST", `/api/workspaces/${wid}/agents/${aid}/rooms`, owner, { room_ids: [room.id], history: "all" });
     // 웹훅까지 등록해 두고, 삭제가 그 행도 함께 지우는지 본다.
     assert.equal((await t.call("PUT", "/api/me/webhook", token, { url: "https://example.com/hook" })).status, 200);
 
-    assert.equal((await t.call("POST", `/api/rooms/${room.id}/messages`, token, { client_id: "d-1", content: "이 방에 남긴 지난 대화" })).status, 201);
-    assert.equal((await t.call("POST", `/api/rooms/${lobbyId}/messages`, owner, { client_id: "d-2", content: "안녕, 옛비서", recipient: aid })).status, 201);
+    assert.equal((await t.call("POST", `/api/rooms/${room.id}/messages`, token, { client_id: `d-1${SFX}`, content: roomText })).status, 201);
+    assert.equal((await t.call("POST", `/api/rooms/${lobbyId}/messages`, owner, { client_id: `d-2${SFX}`, content: dmText, recipient: aid })).status, 201);
 
     // 연결을 끊기 전에는 지울 수 없다(실수로 활성 비서를 없애지 않게).
     const early = await t.call("DELETE", `/api/workspaces/${wid}/agents/${aid}`, owner);
@@ -35,22 +54,23 @@ test("연결 끊긴 비서를 삭제하면 목록에서 사라지고 지난 대�
 
     assert.equal((await t.call("POST", `/api/workspaces/${wid}/agents/${aid}/revoke`, owner)).status, 200);
     const listed = (await t.call("GET", `/api/workspaces/${wid}/agents`, owner)).json.agents as any[];
-    assert.deepEqual(listed.map((a) => [a.name, a.status]), [["옛비서", "revoked"]]);
+    assert.deepEqual([listed.find((x) => x.id === aid)?.name, listed.find((x) => x.id === aid)?.status], [name, "revoked"]);
 
     const del = await t.call("DELETE", `/api/workspaces/${wid}/agents/${aid}`, owner);
     assert.equal(del.status, 200, del.text);
     assert.deepEqual(del.json, { deleted: true, agent_id: aid });
 
     // 목록에서 바로 사라진다(다음 폴링에서도 없다).
-    assert.deepEqual((await t.call("GET", `/api/workspaces/${wid}/agents`, owner)).json.agents, []);
+    const afterDelete = (await t.call("GET", `/api/workspaces/${wid}/agents`, owner)).json.agents as any[];
+    assert.equal(afterDelete.find((x) => x.id === aid), undefined);
 
     // 지난 대화는 그대로 남고 발신 이름도 유지된다(표시 이름 호환).
     const roomMsgs = (await t.call("GET", `/api/rooms/${room.id}/messages`, owner)).json.messages as any[];
-    const kept = roomMsgs.find((m) => m.content === "이 방에 남긴 지난 대화");
+    const kept = roomMsgs.find((m) => m.content === roomText);
     assert.ok(kept, "삭제해도 방의 지난 대화는 남는다");
-    assert.deepEqual(kept.sender, { type: "agent", id: aid, name: "옛비서" });
+    assert.deepEqual(kept.sender, { type: "agent", id: aid, name });
     const lobbyMsgs = (await t.call("GET", `/api/rooms/${lobbyId}/messages`, owner)).json.messages as any[];
-    const dmKept = lobbyMsgs.find((m) => m.content === "안녕, 옛비서");
+    const dmKept = lobbyMsgs.find((m) => m.content === dmText);
     assert.ok(dmKept, "비서에게 보낸 DM 도 남는다");
     // 지운 비서를 가리키던 수신자 표시는 중립 라벨로 남는다(DM 은 DM 으로 보여야 한다).
     assert.deepEqual(dmKept.recipient, { id: aid, name: "삭제된 비서" });
@@ -71,7 +91,7 @@ test("연결 끊긴 비서를 삭제하면 목록에서 사라지고 지난 대�
 
     // 같은 이름으로 다시 초대할 수 있다(이름 잠금이 풀린다).
     const inv2 = (await t.call("POST", `/api/workspaces/${wid}/invites`, owner, {})).json;
-    const again = await t.call("POST", `/api/join/${inv2.invite_token}`, undefined, { display_name: "옛비서", product: "test" });
+    const again = await t.call("POST", `/api/join/${inv2.invite_token}`, undefined, { display_name: name, product: "test" });
     assert.equal(again.status, 201, again.text);
     assert.notEqual(again.json.agent_id, aid, "새 신원으로 다시 들어온다");
   } finally { await t.close(); }
@@ -80,34 +100,40 @@ test("연결 끊긴 비서를 삭제하면 목록에서 사라지고 지난 대�
 test("연결 끊긴 비서만 삭제할 수 있고, 다른 워크스페이스에서는 지울 수 없다", async () => {
   const t = await start();
   try {
-    const a = await t.call("POST", "/api/setup/owner", ADMIN_KEY, { login_id: "del-a", password: "long-enough-password", workspace_name: "A 집" });
-    const ownerA = a.json.session_token as string;
-    const widA = a.json.workspace.id as string;
+    const a = await ownerOf(t);
+    const ownerA = a.owner;
+    const widA = a.wid;
     const invA = (await t.call("POST", `/api/workspaces/${widA}/invites`, ownerA, {})).json;
-    const j = await t.call("POST", `/api/join/${invA.invite_token}`, undefined, { display_name: "남의비서", product: "test" });
+    const j = await t.call("POST", `/api/join/${invA.invite_token}`, undefined, { display_name: `남의비서${SFX}`, product: "test" });
     const aid = j.json.agent_id as string;
     await t.call("POST", `/api/workspaces/${widA}/agents/${aid}/revoke`, ownerA);
 
-    const b = await t.svc.createOwnerAccount({ login_id: "del-b", password: "long-enough-password", workspace_name: "B 집" });
-    const ownerB = b.session_token as string;
-    const widB = b.workspace.id as string;
+    // 다른 오너는 이 서버에서 직접 계정을 만들 수 없어(world-wide setup 은 1회) svc 로 만든다.
+    // 외부 서버 모드(wrangler dev)에서는 이 부분만 건너 뛴다.
+    if (!EXTERNAL) {
+      const b = await t.svc.createOwnerAccount({ login_id: "del-b", password: "long-enough-password", workspace_name: "B 집" });
+      const ownerB = b.session_token as string;
+      const widB = b.workspace.id as string;
 
-    // 남의 워크스페이스 ID + 남의 비서 ID → 워크스페이스 접근부터 막힌다.
-    assert.equal((await t.call("DELETE", `/api/workspaces/${widA}/agents/${aid}`, ownerB)).status, 403);
-    // 내 워크스페이스 ID + 남의 비서 ID → 그 워크스페이스의 비서가 아니다.
-    assert.equal((await t.call("DELETE", `/api/workspaces/${widB}/agents/${aid}`, ownerB)).status, 404);
+      // 남의 워크스페이스 ID + 남의 비서 ID → 워크스페이스 접근부터 막힌다.
+      assert.equal((await t.call("DELETE", `/api/workspaces/${widA}/agents/${aid}`, ownerB)).status, 403);
+      // 내 워크스페이스 ID + 남의 비서 ID → 그 워크스페이스의 비서가 아니다.
+      assert.equal((await t.call("DELETE", `/api/workspaces/${widB}/agents/${aid}`, ownerB)).status, 404);
+    }
     // 비서는 그대로 남아 있다.
     const still = (await t.call("GET", `/api/workspaces/${widA}/agents`, ownerA)).json.agents as any[];
-    assert.deepEqual(still.map((x) => [x.id, x.status]), [[aid, "revoked"]]);
+    assert.equal(still.find((x) => x.id === aid)?.status, "revoked", "권한 없는 삭제 시도 뒤에도 남아 있다");
     // 미승인(unclaimed) 비서도 연결을 끊은 뒤에만 지울 수 있다.
     const inv2 = (await t.call("POST", `/api/workspaces/${widA}/invites`, ownerA, {})).json;
-    const jr = (await t.call("POST", `/api/join/${inv2.invite_token}`, undefined, { display_name: "미입장", product: "test", instant: false })).json;
+    const jr = (await t.call("POST", `/api/join/${inv2.invite_token}`, undefined, { display_name: `미입장${SFX}`, product: "test", instant: false })).json;
     await t.call("POST", `/api/join-requests/${jr.request_id}/approve`, ownerA, {});
-    const pending = (await t.call("GET", `/api/workspaces/${widA}/agents`, ownerA)).json.agents.find((x: any) => x.name === "미입장");
+    const pending = (await t.call("GET", `/api/workspaces/${widA}/agents`, ownerA)).json.agents.find((x: any) => x.name === `미입장${SFX}`);
     assert.equal(pending.status, "unclaimed");
     assert.equal((await t.call("DELETE", `/api/workspaces/${widA}/agents/${pending.id}`, ownerA)).status, 409);
     assert.equal((await t.call("POST", `/api/workspaces/${widA}/agents/${pending.id}/revoke`, ownerA)).status, 200);
     assert.equal((await t.call("DELETE", `/api/workspaces/${widA}/agents/${pending.id}`, ownerA)).status, 200, "연결을 끊으면 미입장 비서도 지울 수 있다");
+    // 다음 실행(외부 서버 모드)이 같은 이름으로 다시 시작할 수 있게 정리한다.
+    assert.equal((await t.call("DELETE", `/api/workspaces/${widA}/agents/${aid}`, ownerA)).status, 200);
   } finally { await t.close(); }
 });
 
