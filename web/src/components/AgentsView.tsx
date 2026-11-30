@@ -18,6 +18,7 @@ import {
   INVITE_DEFAULTS,
   poolInviteText,
   presenceTone,
+  listedAgents,
   toggledRoomIds,
   unclaimedNotice,
 } from "../lib/views.js";
@@ -37,7 +38,7 @@ export function AgentsView({ store, workspace, onOpenRoom }: Props) {
   const rooms = store.overview?.rooms ?? [];
   const lobbyId = workspace.lobby_room_id ?? null;
   const lobbyName = rooms.find((r) => r.id === lobbyId)?.name ?? "로비";
-  const live = store.pool.filter((a) => a.status !== "revoked");
+  const live = listedAgents(store.pool);
   const summary = useMemo(() => agentsSummary(store.overview?.agents ?? []), [store.overview]);
 
   /** 새 비서(로비 풀) 초대 문장 한 번에 복사. */
